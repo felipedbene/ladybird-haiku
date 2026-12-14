@@ -2,3 +2,9 @@ build/
 *.o
 *.hpkg
 *.obj
+
+# icon/build_icon.py intermediates; the rdef hex it feeds lives in
+# ladybird-haiku-ui.patch and Ladybird.hvif is committed.
+icon/Ladybird.rdef.fragment
+icon/preview.svg
+icon/__pycache__/
