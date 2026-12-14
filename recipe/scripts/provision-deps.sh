@@ -50,7 +50,7 @@ mkdir -p $PREFIX/lib/pkgconfig $PREFIX/include/wuffs
 #    `VERIFICATION FAILED: m_default_fixed_width_font`. dejavu provides
 #    "DejaVu Sans Mono", which is on both lists.
 #    `mesa_devel` is here for its headers only -- nothing links against Mesa.
-#    The DeBeOS ANGLE shim (graviton/ports/ladybird/angle-shim) authors only the
+#    The DeBeOS ANGLE shim (angle-shim/) authors only the
 #    ANGLE-private declarations (EGL/eglext_angle.h, GLES2/gl2ext_angle.h); the
 #    base Khronos headers its gles_null_backend.cpp includes -- GLES2/gl2.h,
 #    GLES2/gl2ext.h, GLES3/gl3.h, gl31.h, gl32.h, EGL/egl.h, EGL/eglext.h -- are

@@ -17,7 +17,7 @@ export PKG_CONFIG_PATH=/boot/home/lbdeps/lib/pkgconfig:/boot/system/develop/lib/
 # rustc keeps ICEing on it. Keyed on $CARGO_HOME, so this also excludes the
 # other cargo drivers on the box, which share the registry. Drop once rust_bin
 # ships >= nightly-2026-10-13 (upstream rust-lang/rust#164031).
-# See graviton/docs/rust-file-locking.md.
+# See https://github.com/felipedbene/Haiku-Graviton/blob/graviton/graviton/docs/rust-file-locking.md
 LOCK_DIR="${CARGO_HOME:-$HOME/.cargo}/.debeos-cargo.lock"
 mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then

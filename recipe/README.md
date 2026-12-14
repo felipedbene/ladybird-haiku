@@ -31,14 +31,14 @@ captured stack was headless-only, so it built no browser for `WebDriver` to
 launch (`Services/WebDriver/main.cpp:216`), and with only `ladybird-haiku.patch`
 applied `UI/` has just `Qt` and `Android` — and the DeBeOS arm64 repo has no
 `qt6`. The native Interface Kit chrome was never missing from DeBeOS, only from
-here: it is `../ports/ladybird/ladybird-haiku-ui.patch` (adds `UI/Haiku/`,
+here: it is `../ladybird-haiku-ui.patch` (adds `UI/Haiku/`,
 produces `bin/Ladybird`), landed with package revision 3 in #618 and exercised
 by #622 and #623.
 
 The two stacks are reconciled by applying that patch *unmodified* as the second
 patch in this recipe's stack (`phase_lbpatch`), with
 `-DENABLE_QT_UI=OFF -DENABLE_HAIKU_UI=ON`. It was cut against
-`ports/ladybird/ladybird-haiku-arm64-wave3.patch`, and what makes it apply here
+`../ladybird-haiku-arm64-wave3.patch`, and what makes it apply here
 too is that both stacks leave the five files it shares with them in the same
 state — `CMakeLists.txt` at blob `8fa606df0a`, `LocalServer.cpp` at `34a9426c4d`,
 `cmake_options.cmake` at `d290b5b2d6`, with `LibWebView/Process.cpp` and
@@ -50,13 +50,13 @@ post-image was `15a207085b` instead. That block is now part of
 `test-web` resource-copy path for a `BUILD_TESTING=ON` headless build. There is
 deliberately no second copy of the UI patch in `patches/` — it is referenced
 where it lives, the way `-DDEBEOS_ANGLE_SHIM_DIR` already points at
-`ports/ladybird/angle-shim`.
+`../angle-shim`.
 
 Still not done: **no rendered PNG from this tree yet.** The stack is reconciled
 and `bin/Ladybird` is a target the recipe now builds and asserts, but that has
 been verified only as patch coherence (`git apply` of both patches in order) —
 not by a build, and not by a render. The renders that exist
-(`../ports/ladybird/native-ui-hackernews.png` and friends) came from the ports
+(`../native-ui-hackernews.png` and friends) came from the ports
 stack under #618, not from this recipe.
 
 Fonts are a hard runtime dependency, not a nicety: `FontPlugin`'s constructor
@@ -299,7 +299,7 @@ package (sha256 `313114347c...`, never launched) had this defect.
 ## Patches (`patches/`)
 
 The stack is two patches, applied in order: `ladybird-haiku.patch` from here,
-then `../ports/ladybird/ladybird-haiku-ui.patch` (the native chrome, referenced
+then `../ladybird-haiku-ui.patch` (the native chrome, referenced
 rather than duplicated). The remaining files below are dependency patches, not
 Ladybird ones.
 
@@ -397,7 +397,7 @@ add_dependencies(LibCompositing generate_GLFunctions.cpp)
 
 Dependency-only on purpose: putting `WebGL/GLFunctions.cpp` into
 LibCompositing's `GENERATED_SOURCES` instead — as the superseded
-`../ports/ladybird/ladybird-haiku-arm64-wave3.patch:75` did — compiles it twice,
+`../ladybird-haiku-arm64-wave3.patch:75` did — compiles it twice,
 because `ladybird_lib`/`ladybird_bin` pass `${GENERATED_SOURCES}` straight to
 `add_library`/`add_executable`, and `compositorservice` already compiles it.
 
@@ -451,7 +451,7 @@ not a link error; `try_cranelift_compile()` just answers `false` and every
 function quietly runs on the bytecode interpreter. `liblagom-wasm` still links,
 `bin/wasm` still runs, ninja still goes green, and the only trace is the absence
 of lines in `--dump-native` output that nobody is reading. That is exactly how
-the earlier `ports/ladybird/ladybird-haiku-arm64-wave3.patch` stack came to ship
+the earlier `../ladybird-haiku-arm64-wave3.patch` stack came to ship
 an inert JIT for a whole wave while its notes recorded "cranelift ON": that
 patch hoisted `cranelift_trap_message` out of the guard, which fixes the *build
 error*, and stopped there — the flag stayed 0 (issue 599, Track B).

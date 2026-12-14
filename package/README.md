@@ -2,7 +2,7 @@
 
 How the natively-built Ladybird engine becomes installable `.hpkg` packages, and
 why the dependency split is what it is. The general native-packaging workflow is
-in [`graviton/docs/packages/native-package-creation.md`](../../../docs/packages/native-package-creation.md);
+in [`graviton/docs/packages/native-package-creation.md`](https://github.com/felipedbene/Haiku-Graviton/blob/graviton/graviton/docs/packages/native-package-creation.md);
 this document only records what is specific to Ladybird.
 
 Upstream reference point: Ladybird `90998c5d`. There are no release tags, so the
