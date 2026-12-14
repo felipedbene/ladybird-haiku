@@ -5,7 +5,7 @@
 # pristine pnggroup/libpng 1.6.53 checkout BEFORE running this:
 #   git clone https://github.com/pnggroup/libpng.git pngbuild/libpng-1.6.53
 #   cd pngbuild/libpng-1.6.53 && git checkout v1.6.53
-#   patch -p1 < <repo>/graviton/ladybird/patches/libpng-1.6.53-apng.patch
+#   patch -p1 < <repo>/recipe/patches/libpng-1.6.53-apng.patch
 #
 # The max-page-size link flags are not optional on arm64: lld defaults to a
 # 64 KB max-page-size and emits four PT_LOADs, so the image carries three

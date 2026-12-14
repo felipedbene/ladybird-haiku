@@ -22,15 +22,15 @@
 # BUILDDIR/CARGO_HOME below and the cargo lock in phase `build`.
 set -e
 
-REPO="${REPO:-/boot/home/debeos/Haiku-Graviton-graviton}"
-RECIPE="$REPO/graviton/ladybird"
+REPO="${REPO:-/boot/home/debeos/ladybird-haiku}"
+RECIPE="$REPO/recipe"
 PREFIX=/boot/home/lbdeps
 LOGDIR="${LOGDIR:-/boot/home/wall-logs}"
 
 # The native Interface Kit chrome, referenced where it already lives rather than
 # copied in: it is one 148 KB patch and two copies would drift. See
 # phase_lbpatch for why it applies on top of this directory's patch.
-UI_PATCH="$REPO/graviton/ports/ladybird/ladybird-haiku-ui.patch"
+UI_PATCH="$REPO/ladybird-haiku-ui.patch"
 
 # A build tree and cargo home unique to this driver. cargo's target-dir locking
 # is a silent no-op on Haiku (DeBeOS #638: std's File::lock answers
@@ -159,7 +159,7 @@ phase_lb() {
 # TWO patches now, in this order, and the order is the whole point.
 # ladybird-haiku.patch is the port; it leaves CMakeLists.txt at blob 8fa606df0a,
 # which is exactly the pre-image ladybird-haiku-ui.patch was cut against (it was
-# cut on top of ports/ladybird/ladybird-haiku-arm64-wave3.patch, whose
+# cut on top of ladybird-haiku-arm64-wave3.patch, whose
 # CMakeLists.txt post-image is the same blob). LocalServer.cpp (34a9426c4d) and
 # cmake_options.cmake (d290b5b2d6) likewise agree between the two stacks, and
 # Process.cpp/UI/CMakeLists.txt are untouched by the first patch -- so all five
@@ -265,7 +265,7 @@ phase_configure() {
 		-DICU_ROOT=$PREFIX/icu78 \
 		-DFastFloat_DIR=$PREFIX/share/cmake/FastFloat \
 		-Dsimdutf_DIR=$PREFIX/lib/cmake/simdutf \
-		-DDEBEOS_ANGLE_SHIM_DIR="$REPO/graviton/ports/ladybird/angle-shim" \
+		-DDEBEOS_ANGLE_SHIM_DIR="$REPO/angle-shim" \
 		-DWUFFS_INCLUDE_DIR=$PREFIX/include \
 		-DPNG_PNG_INCLUDE_DIR=$PREFIX/include \
 		-DPNG_LIBRARY=$PREFIX/lib/libpng16.so \
@@ -320,7 +320,7 @@ phase_configure() {
 # the bytecode interpreter. Nothing fails. CMake prints nothing, ninja goes
 # green, liblagom-wasm still links the bridge translation unit, and the recipe
 # ships a browser whose WASM JIT never compiles a single function. The earlier
-# ports/ladybird/ladybird-haiku-arm64-wave3.patch stack did exactly that for a
+# ladybird-haiku-arm64-wave3.patch stack did exactly that for a
 # whole wave while its notes recorded "cranelift ON" (issue 599, Track B).
 #
 # So: check the switch, the flag, and the object file. The object file is the

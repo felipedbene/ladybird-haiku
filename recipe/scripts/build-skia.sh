@@ -2,7 +2,7 @@
 # Build Skia (chrome/m148) as a CPU-raster static lib for arm64-Haiku.
 # Prereqs: run-skia-fetch.sh has cloned+synced /boot/home/skia, and
 # patches/skia-haiku.patch has been applied to it:
-#   cd /boot/home/skia && git apply <repo>/graviton/ladybird/patches/skia-haiku.patch
+#   cd /boot/home/skia && git apply <repo>/recipe/patches/skia-haiku.patch
 # The repo's native `gn` (2385) and `ninja` are used; bin/fetch-gn is bypassed.
 set -e
 export PATH=/boot/system/bin:$PATH
@@ -26,4 +26,4 @@ nm -C --defined-only out/haiku-arm64/libskia.a | grep -q " T Op(SkPath const&, S
     || { echo "PathOps missing from libskia.a" >&2; exit 1; }
 echo "SKIA BUILD DONE (libskia.a in out/haiku-arm64)"
 # Then expose it to Ladybird via the pkg-config shim:
-#   cp <repo>/graviton/ladybird/pkgconfig/skia.pc /boot/home/lbdeps/lib/pkgconfig/
+#   cp <repo>/recipe/pkgconfig/skia.pc /boot/home/lbdeps/lib/pkgconfig/
