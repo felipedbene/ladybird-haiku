@@ -419,3 +419,29 @@ index bd26c929ce..ea4eb5a7d9 100644
  
  set(latest_source_header "")
  set(latest_root_output_timestamp "")
+diff --git a/AK/ThreadID.cpp b/AK/ThreadID.cpp
+index 505594cd9b..f95c987fd5 100644
+--- a/AK/ThreadID.cpp
++++ b/AK/ThreadID.cpp
+@@ -15,6 +15,9 @@
+ #if defined(AK_OS_FREEBSD)
+ #    include <pthread_np.h>
+ #endif
++#if defined(AK_OS_HAIKU)
++#    include <OS.h>
++#endif
+ 
+ namespace AK {
+ 
+@@ -30,6 +33,11 @@ static u64 query_current_thread_id()
+     return thread_id;
+ #elif defined(AK_OS_FREEBSD)
+     return static_cast<u64>(pthread_getthreadid_np());
++#elif defined(AK_OS_HAIKU)
++    // Haiku has no gettid(); find_thread(NULL) returns the current thread_id.
++    // Without this the generic path returned 0 for every thread, so ThreadID
++    // was always invalid and IPC::Connection owner-thread VERIFY always failed.
++    return static_cast<u64>(find_thread(nullptr));
+ #else
+     return 0;
+ #endif

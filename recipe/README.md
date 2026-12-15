@@ -304,7 +304,16 @@ rather than duplicated). The remaining files below are dependency patches, not
 Ladybird ones.
 
 - **`ladybird-haiku.patch`** — the full port diff against Ladybird `90998c5d`
-  (12 files). Each change carries an inline rationale. Highlights:
+  (13 files). Each change carries an inline rationale. Highlights:
+  - `AK/ThreadID.cpp`: add the Haiku branch to `query_current_thread_id()`
+    (`find_thread(nullptr)` via `<OS.h>`). Upstream has no Haiku case and falls
+    through to `return 0`, so `ThreadID::current()` is never `is_valid()` and
+    every `IPC::Connection` owner-thread `VERIFY`
+    (`Libraries/LibIPC/Connection.cpp:152,196`) aborts at launch with an illegal
+    instruction. Without this no Ladybird process ever starts on Haiku; it is
+    why revisions 1–5 packaged but never opened a window. (Previously carried
+    only in the retired `ladybird-haiku-arm64-wave3.patch`, which the recipe
+    does not apply.)
   - `Meta/CMake/rust_crate.cmake`: link Rust host build-scripts/proc-macros with
     Haiku's `cc` (gcc) not bare clang (clang-linked host artifacts crash exit
     255); drop `-D warnings` (nightly std deprecation would be fatal).
