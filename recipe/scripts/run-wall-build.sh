@@ -32,6 +32,10 @@ LOGDIR="${LOGDIR:-/boot/home/wall-logs}"
 # phase_lbpatch for why it applies on top of this directory's patch.
 UI_PATCH="$REPO/ladybird-haiku-ui.patch"
 
+# The #622 damage refinement, which is package revision 4. It is cut against the
+# UI patch's post-image and applies directly on top of it.
+DAMAGE_PATCH="$REPO/ladybird-622.patch"
+
 # A build tree and cargo home unique to this driver. cargo's target-dir locking
 # is a silent no-op on Haiku (DeBeOS #638: std's File::lock answers
 # ErrorKind::Unsupported, which cargo reads as "acquired"), so a second cargo on
@@ -70,6 +74,20 @@ phase_deps() {
 	# no witness.
 	test -e /boot/system/data/fonts/ttfonts/DejaVuSansMono.ttf \
 		|| { echo "no DejaVu Sans Mono -- FontPlugin will abort" >&2; return 1; }
+
+	# Packaging prerequisites, installed here so the failure is a two-minute
+	# pkgman step at the start rather than a stop after the whole build:
+	#   patchelf       build-package.sh re-asserts $ORIGIN RPATHs with it.
+	#   icu78 ffmpeg7  derive-requires.sh resolves each NEEDED SONAME against
+	#                  /boot/system/lib. The icu78 and ffmpeg7 the build links
+	#                  live in the lbdeps PREFIX, so without the repository
+	#                  packages installed the ICU and swresample SONAMEs come
+	#                  back UNRESOLVED and the packager refuses.
+	pkgman install -y patchelf icu78 ffmpeg7
+	for lib in /boot/system/bin/patchelf /boot/system/lib/libicuuc.so.78 \
+	           /boot/system/lib/libswresample.so.5; do
+		test -e "$lib" || { echo "packaging prerequisite missing: $lib" >&2; return 1; }
+	done
 }
 
 # A subset of phase `deps` (provision-deps.sh calls the same script), broken out
@@ -180,8 +198,27 @@ phase_lbpatch() {
 	git checkout -- .
 	patch -p1 --no-backup-if-mismatch < "$RECIPE/patches/ladybird-haiku.patch"
 	git apply "$UI_PATCH"
+	# Package revision 4's change. Without it this recipe reproduces revision 3's
+	# stack while the packager stamps whatever REVISION says, so a "revision 5"
+	# built here would silently ship without the #622 damage refinement.
+	git apply "$DAMAGE_PATCH"
 	test -f UI/Haiku/CMakeLists.txt \
 		|| { echo "UI/Haiku missing -- the UI patch did not apply" >&2; return 1; }
+
+	# headless-shot is a packager-required binary (build-package.sh refuses a
+	# pool without it) but it lives outside the Ladybird tree, so nothing builds
+	# it unless it is wired in. Attach it under UI/, where every library and
+	# ${ladybird_helper_processes} is already in scope. Its upstream
+	# add_dependencies() names ladybird_build_resource_files, which the Qt UI
+	# defines and this configuration gates out, so that ordering line is dropped;
+	# phase_build builds it after the helpers regardless.
+	rm -rf UI/HeadlessShot
+	cp -r "$REPO/headless-shot" UI/HeadlessShot
+	grep -v '^add_dependencies(headless-shot' UI/HeadlessShot/CMakeLists.txt \
+		> UI/HeadlessShot/CMakeLists.tmp
+	mv UI/HeadlessShot/CMakeLists.tmp UI/HeadlessShot/CMakeLists.txt
+	grep -q 'add_subdirectory("HeadlessShot")' UI/CMakeLists.txt \
+		|| printf '\nadd_subdirectory("HeadlessShot")\n' >> UI/CMakeLists.txt
 }
 
 # Split in two because the fetch is ~8 GB and run-skia-fetch.sh starts with
@@ -375,9 +412,14 @@ phase_build() {
 	# `ladybird` is the native chrome (OUTPUT_NAME "Ladybird"); it is the target
 	# WebDriver needs on PATH to start a session, and the one the headless-only
 	# stack could not produce.
-	ninja -j"$JOBS" ladybird WebContent WebDriver
+	# headless-shot is wired in by phase_lbpatch and is required by
+	# build-package.sh, so build it here rather than leaving the packager to
+	# fail on a pool that is missing one binary after a multi-hour build.
+	ninja -j"$JOBS" ladybird WebContent WebDriver headless-shot
 	test -x bin/Ladybird \
 		|| { echo "bin/Ladybird not produced" >&2; return 1; }
+	test -x bin/headless-shot \
+		|| { echo "bin/headless-shot not produced -- build-package.sh will refuse" >&2; return 1; }
 }
 
 # Run the WASM Cranelift JIT, having asserted in phase_craneliftcheck that it is
