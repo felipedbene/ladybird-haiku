@@ -730,10 +730,10 @@ index 0000000..ffc942c
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..1109a260ea
+index 0000000000..6008a2b287
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,726 @@
+@@ -0,0 +1,748 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -873,6 +873,28 @@ index 0000000000..1109a260ea
 +    // also reach LibWebView's Alt+arrow traversal through KeyMapping's Command -> Alt mapping).
 +    AddShortcut(B_LEFT_ARROW, B_COMMAND_KEY | B_SHIFT_KEY, new BMessage(kMsgBack));
 +    AddShortcut(B_RIGHT_ARROW, B_COMMAND_KEY | B_SHIFT_KEY, new BMessage(kMsgForward));
++
++    // Shared command shortcuts (issue #7). The menu bar takes these over as BMenuItem shortcuts and removes this
++    // block; until then they let each feature be driven from the keyboard.
++    AddShortcut('N', B_COMMAND_KEY, new BMessage(kMsgCmdNewWindow));
++    AddShortcut('F', B_COMMAND_KEY, new BMessage(kMsgCmdFindInPage));
++    AddShortcut('G', B_COMMAND_KEY, new BMessage(kMsgCmdFindNext));
++    AddShortcut('G', B_COMMAND_KEY | B_SHIFT_KEY, new BMessage(kMsgCmdFindPrevious));
++    AddShortcut('+', B_COMMAND_KEY, new BMessage(kMsgCmdZoomIn));
++    AddShortcut('=', B_COMMAND_KEY, new BMessage(kMsgCmdZoomIn));
++    AddShortcut('-', B_COMMAND_KEY, new BMessage(kMsgCmdZoomOut));
++    AddShortcut('0', B_COMMAND_KEY, new BMessage(kMsgCmdZoomReset));
++    AddShortcut('J', B_COMMAND_KEY, new BMessage(kMsgCmdShowDownloads));
++    AddShortcut('Y', B_COMMAND_KEY, new BMessage(kMsgCmdShowHistory));
++    AddShortcut('D', B_COMMAND_KEY, new BMessage(kMsgCmdAddBookmark));
++    AddShortcut('B', B_COMMAND_KEY | B_SHIFT_KEY, new BMessage(kMsgCmdToggleBookmarksBar));
++    AddShortcut(',', B_COMMAND_KEY, new BMessage(kMsgCmdShowSettings));
++    AddShortcut('P', B_COMMAND_KEY, new BMessage(kMsgCmdPrint));
++    AddShortcut('U', B_COMMAND_KEY, new BMessage(kMsgCmdViewSource));
++    AddShortcut('I', B_COMMAND_KEY | B_OPTION_KEY, new BMessage(kMsgCmdToggleDevTools));
++    AddShortcut('J', B_COMMAND_KEY | B_OPTION_KEY, new BMessage(kMsgCmdShowConsole));
++    AddShortcut('T', B_COMMAND_KEY | B_SHIFT_KEY, new BMessage(kMsgCmdReopenClosedTab));
++    AddShortcut('N', B_COMMAND_KEY | B_SHIFT_KEY, new BMessage(kMsgCmdNewPrivateWindow));
 +}
 +
 +BrowserWindow::~BrowserWindow()
@@ -2358,10 +2380,10 @@ index 0000000..0da057d
 
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 0000000000..18d2b3e6d7
+index 0000000000..cea53ef4a1
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,112 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2447,6 +2469,30 @@ index 0000000000..18d2b3e6d7
 +    kMsgFrameReady = four_cc('l', 'b', 'F', 'r'),
 +    kMsgCursorChanged = four_cc('l', 'b', 'C', 'u'),
 +    kMsgUnhandledKey = four_cc('l', 'b', 'U', 'k'),   // the original B_KEY_DOWN fields ("bytes", "modifiers", ...), re-coded
++
++    // Shared browser commands (issue #7 P1/P2). One definition here; the menu bar sends them, the feature that
++    // owns each one handles it in BrowserWindow::MessageReceived. No payload unless noted.
++    kMsgCmdNewWindow = four_cc('l', 'b', 'm', 'W'),
++    kMsgCmdFindInPage = four_cc('l', 'b', 'm', 'F'),
++    kMsgCmdFindNext = four_cc('l', 'b', 'm', 'N'),
++    kMsgCmdFindPrevious = four_cc('l', 'b', 'm', 'P'),
++    kMsgCmdZoomIn = four_cc('l', 'b', 'm', '+'),
++    kMsgCmdZoomOut = four_cc('l', 'b', 'm', '-'),
++    kMsgCmdZoomReset = four_cc('l', 'b', 'm', '0'),
++    kMsgCmdShowDownloads = four_cc('l', 'b', 'm', 'D'),
++    kMsgCmdShowHistory = four_cc('l', 'b', 'm', 'H'),
++    kMsgCmdAddBookmark = four_cc('l', 'b', 'm', 'B'),
++    kMsgCmdShowBookmarks = four_cc('l', 'b', 'm', 'b'),
++    kMsgCmdToggleBookmarksBar = four_cc('l', 'b', 'm', 't'),
++    kMsgCmdShowSettings = four_cc('l', 'b', 'm', 'S'),
++    kMsgCmdPrint = four_cc('l', 'b', 'm', 'p'),
++    kMsgCmdViewSource = four_cc('l', 'b', 'm', 'v'),
++    kMsgCmdToggleDevTools = four_cc('l', 'b', 'm', 'd'),
++    kMsgCmdShowConsole = four_cc('l', 'b', 'm', 'c'),
++    kMsgCmdReopenClosedTab = four_cc('l', 'b', 'm', 'R'),
++    kMsgCmdNewPrivateWindow = four_cc('l', 'b', 'm', 'I'),
++    kMsgCmdSiteInfo = four_cc('l', 'b', 'm', 'i'),
++    kMsgCmdAbout = four_cc('l', 'b', 'm', 'A'),
 +};
 +
 +}
