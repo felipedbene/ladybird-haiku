@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 8fa606df0aa..6d865363c19 100644
+index 8fa606d..6d86536 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -132,7 +132,7 @@ if (NOT (ENABLE_FUZZERS OR ENABLE_COMPILER_EXPLORER_BUILD OR ANDROID OR IOS))
@@ -27,7 +27,7 @@ index 8fa606df0aa..6d865363c19 100644
      endif()
  endif()
 diff --git a/Libraries/LibCore/LocalServer.cpp b/Libraries/LibCore/LocalServer.cpp
-index 34a9426c4d4..295ffba9aca 100644
+index 34a9426..295ffba 100644
 --- a/Libraries/LibCore/LocalServer.cpp
 +++ b/Libraries/LibCore/LocalServer.cpp
 @@ -73,7 +73,7 @@ bool LocalServer::listen(ByteString const& address)
@@ -54,7 +54,7 @@ index 34a9426c4d4..295ffba9aca 100644
      rc = ::listen(m_fd, 5);
      if (rc < 0) {
 diff --git a/Libraries/LibWebView/Process.cpp b/Libraries/LibWebView/Process.cpp
-index eb211c2f8fe..fc12053ca8b 100644
+index eb211c2..fc12053 100644
 --- a/Libraries/LibWebView/Process.cpp
 +++ b/Libraries/LibWebView/Process.cpp
 @@ -341,7 +341,7 @@ ErrorOr<int> Process::create_ipc_socket(ByteString const& socket_path)
@@ -79,7 +79,7 @@ index eb211c2f8fe..fc12053ca8b 100644
  
      return socket_fd;
 diff --git a/Meta/CMake/cmake_options.cmake b/Meta/CMake/cmake_options.cmake
-index d290b5b2d6e..7ce8d7a6d0f 100644
+index d290b5b..7ce8d7a 100644
 --- a/Meta/CMake/cmake_options.cmake
 +++ b/Meta/CMake/cmake_options.cmake
 @@ -22,7 +22,24 @@ else()
@@ -109,7 +109,7 @@ index d290b5b2d6e..7ce8d7a6d0f 100644
  option(ENABLE_INSTALL_FREEDESKTOP_FILES "Enable installing .desktop and .service files" ${freedesktop_files_default})
  option(LADYBIRD_ENABLE_CPPTRACE "Enable use of cpptrace as the default library for stacktraces. If not available falls back to backtrace.h" ON)
 diff --git a/UI/CMakeLists.txt b/UI/CMakeLists.txt
-index 48f62b6f956..dd0fa35a44a 100644
+index 605ee37..82ea00d 100644
 --- a/UI/CMakeLists.txt
 +++ b/UI/CMakeLists.txt
 @@ -49,6 +49,8 @@ endfunction()
@@ -123,7 +123,7 @@ index 48f62b6f956..dd0fa35a44a 100644
  endif()
 diff --git a/UI/Haiku/Application.cpp b/UI/Haiku/Application.cpp
 new file mode 100644
-index 00000000000..07977c8ffec
+index 0000000..07977c8
 --- /dev/null
 +++ b/UI/Haiku/Application.cpp
 @@ -0,0 +1,468 @@
@@ -597,7 +597,7 @@ index 00000000000..07977c8ffec
 +}
 diff --git a/UI/Haiku/Application.h b/UI/Haiku/Application.h
 new file mode 100644
-index 00000000000..ffc942c31d0
+index 0000000..ffc942c
 --- /dev/null
 +++ b/UI/Haiku/Application.h
 @@ -0,0 +1,110 @@
@@ -713,7 +713,7 @@ index 00000000000..ffc942c31d0
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 00000000000..a7af3ea4c46
+index 0000000000..a7af3ea4c4
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
 @@ -0,0 +1,474 @@
@@ -1193,7 +1193,7 @@ index 00000000000..a7af3ea4c46
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 00000000000..7a34113a7cb
+index 0000000000..7a34113a7c
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
 @@ -0,0 +1,90 @@
@@ -1289,7 +1289,7 @@ index 00000000000..7a34113a7cb
 +}
 diff --git a/UI/Haiku/CMakeLists.txt b/UI/Haiku/CMakeLists.txt
 new file mode 100644
-index 00000000000..83001258495
+index 0000000000..8300125849
 --- /dev/null
 +++ b/UI/Haiku/CMakeLists.txt
 @@ -0,0 +1,49 @@
@@ -1344,7 +1344,7 @@ index 00000000000..83001258495
 +)
 diff --git a/UI/Haiku/Dialogs.cpp b/UI/Haiku/Dialogs.cpp
 new file mode 100644
-index 00000000000..5a4b5cde145
+index 0000000000..5a4b5cde14
 --- /dev/null
 +++ b/UI/Haiku/Dialogs.cpp
 @@ -0,0 +1,238 @@
@@ -1588,7 +1588,7 @@ index 00000000000..5a4b5cde145
 +}
 diff --git a/UI/Haiku/Dialogs.h b/UI/Haiku/Dialogs.h
 new file mode 100644
-index 00000000000..8325801a1cb
+index 0000000000..8325801a1c
 --- /dev/null
 +++ b/UI/Haiku/Dialogs.h
 @@ -0,0 +1,37 @@
@@ -1631,7 +1631,7 @@ index 00000000000..8325801a1cb
 +}
 diff --git a/UI/Haiku/KeyMapping.cpp b/UI/Haiku/KeyMapping.cpp
 new file mode 100644
-index 00000000000..bb7672eb8a5
+index 0000000..bb7672e
 --- /dev/null
 +++ b/UI/Haiku/KeyMapping.cpp
 @@ -0,0 +1,183 @@
@@ -1820,7 +1820,7 @@ index 00000000000..bb7672eb8a5
 +}
 diff --git a/UI/Haiku/KeyMapping.h b/UI/Haiku/KeyMapping.h
 new file mode 100644
-index 00000000000..b97bda52229
+index 0000000..b97bda5
 --- /dev/null
 +++ b/UI/Haiku/KeyMapping.h
 @@ -0,0 +1,47 @@
@@ -1873,7 +1873,7 @@ index 00000000000..b97bda52229
 +}
 diff --git a/UI/Haiku/Ladybird.rdef b/UI/Haiku/Ladybird.rdef
 new file mode 100644
-index 00000000000..7d560906ec4
+index 0000000..0da057d
 --- /dev/null
 +++ b/UI/Haiku/Ladybird.rdef
 @@ -0,0 +1,62 @@
@@ -1939,9 +1939,10 @@ index 00000000000..7d560906ec4
 +	$"BA3CBBD1BA6DBB70BAB7BB3CBB1BBB3CBB97BB70BC26BBD1BCC8BC61BD78BD15"
 +	$"BE34BDE8BEF8BECF030A000100000A010101000A020102100117822204"
 +};
+
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 00000000000..c936e2ba9b6
+index 0000000000..c936e2ba9b
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
 @@ -0,0 +1,67 @@
@@ -2014,7 +2015,7 @@ index 00000000000..c936e2ba9b6
 +}
 diff --git a/UI/Haiku/PageView.cpp b/UI/Haiku/PageView.cpp
 new file mode 100644
-index 00000000000..dabdec78788
+index 0000000..dabdec7
 --- /dev/null
 +++ b/UI/Haiku/PageView.cpp
 @@ -0,0 +1,444 @@
@@ -2464,7 +2465,7 @@ index 00000000000..dabdec78788
 +}
 diff --git a/UI/Haiku/PageView.h b/UI/Haiku/PageView.h
 new file mode 100644
-index 00000000000..4a206a2ca32
+index 0000000..4a206a2
 --- /dev/null
 +++ b/UI/Haiku/PageView.h
 @@ -0,0 +1,67 @@
@@ -2537,7 +2538,7 @@ index 00000000000..4a206a2ca32
 +}
 diff --git a/UI/Haiku/PresentSurface.h b/UI/Haiku/PresentSurface.h
 new file mode 100644
-index 00000000000..c5a21e57393
+index 0000000..c5a21e5
 --- /dev/null
 +++ b/UI/Haiku/PresentSurface.h
 @@ -0,0 +1,58 @@
@@ -2601,7 +2602,7 @@ index 00000000000..c5a21e57393
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 00000000000..450c042ccae
+index 0000000000..450c042cca
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
 @@ -0,0 +1,367 @@
@@ -2974,7 +2975,7 @@ index 00000000000..450c042ccae
 +}
 diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
 new file mode 100644
-index 00000000000..c79ea126e42
+index 0000000000..c79ea126e4
 --- /dev/null
 +++ b/UI/Haiku/Tab.h
 @@ -0,0 +1,93 @@
@@ -3073,7 +3074,7 @@ index 00000000000..c79ea126e42
 +}
 diff --git a/UI/Haiku/TabStrip.cpp b/UI/Haiku/TabStrip.cpp
 new file mode 100644
-index 00000000000..2b86f12e862
+index 0000000..2b86f12
 --- /dev/null
 +++ b/UI/Haiku/TabStrip.cpp
 @@ -0,0 +1,141 @@
@@ -3220,7 +3221,7 @@ index 00000000000..2b86f12e862
 +}
 diff --git a/UI/Haiku/TabStrip.h b/UI/Haiku/TabStrip.h
 new file mode 100644
-index 00000000000..e96bbb827e7
+index 0000000..e96bbb8
 --- /dev/null
 +++ b/UI/Haiku/TabStrip.h
 @@ -0,0 +1,54 @@
@@ -3280,7 +3281,7 @@ index 00000000000..e96bbb827e7
 +}
 diff --git a/UI/Haiku/WebViewBridge.cpp b/UI/Haiku/WebViewBridge.cpp
 new file mode 100644
-index 00000000000..572af6afea4
+index 0000000..572af6a
 --- /dev/null
 +++ b/UI/Haiku/WebViewBridge.cpp
 @@ -0,0 +1,328 @@
@@ -3614,7 +3615,7 @@ index 00000000000..572af6afea4
 +}
 diff --git a/UI/Haiku/WebViewBridge.h b/UI/Haiku/WebViewBridge.h
 new file mode 100644
-index 00000000000..ee9067c7613
+index 0000000..ee9067c
 --- /dev/null
 +++ b/UI/Haiku/WebViewBridge.h
 @@ -0,0 +1,79 @@
@@ -3699,7 +3700,7 @@ index 00000000000..ee9067c7613
 +}
 diff --git a/UI/Haiku/WindowModel.cpp b/UI/Haiku/WindowModel.cpp
 new file mode 100644
-index 00000000000..df035882f89
+index 0000000..df03588
 --- /dev/null
 +++ b/UI/Haiku/WindowModel.cpp
 @@ -0,0 +1,243 @@
@@ -3948,7 +3949,7 @@ index 00000000000..df035882f89
 +}
 diff --git a/UI/Haiku/WindowModel.h b/UI/Haiku/WindowModel.h
 new file mode 100644
-index 00000000000..ffb852174e6
+index 0000000..ffb8521
 --- /dev/null
 +++ b/UI/Haiku/WindowModel.h
 @@ -0,0 +1,78 @@
@@ -4032,7 +4033,7 @@ index 00000000000..ffb852174e6
 +}
 diff --git a/UI/Haiku/main.cpp b/UI/Haiku/main.cpp
 new file mode 100644
-index 00000000000..8263c4fcf3d
+index 0000000..8263c4f
 --- /dev/null
 +++ b/UI/Haiku/main.cpp
 @@ -0,0 +1,140 @@
