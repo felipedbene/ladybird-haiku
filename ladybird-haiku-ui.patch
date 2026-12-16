@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 8fa606df0aa..6d865363c19 100644
+index 8fa606d..6d86536 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -132,7 +132,7 @@ if (NOT (ENABLE_FUZZERS OR ENABLE_COMPILER_EXPLORER_BUILD OR ANDROID OR IOS))
@@ -27,7 +27,7 @@ index 8fa606df0aa..6d865363c19 100644
      endif()
  endif()
 diff --git a/Libraries/LibCore/LocalServer.cpp b/Libraries/LibCore/LocalServer.cpp
-index 34a9426c4d4..295ffba9aca 100644
+index 34a9426..295ffba 100644
 --- a/Libraries/LibCore/LocalServer.cpp
 +++ b/Libraries/LibCore/LocalServer.cpp
 @@ -73,7 +73,7 @@ bool LocalServer::listen(ByteString const& address)
@@ -54,7 +54,7 @@ index 34a9426c4d4..295ffba9aca 100644
      rc = ::listen(m_fd, 5);
      if (rc < 0) {
 diff --git a/Libraries/LibWebView/Process.cpp b/Libraries/LibWebView/Process.cpp
-index eb211c2f8fe..fc12053ca8b 100644
+index eb211c2..fc12053 100644
 --- a/Libraries/LibWebView/Process.cpp
 +++ b/Libraries/LibWebView/Process.cpp
 @@ -341,7 +341,7 @@ ErrorOr<int> Process::create_ipc_socket(ByteString const& socket_path)
@@ -79,7 +79,7 @@ index eb211c2f8fe..fc12053ca8b 100644
  
      return socket_fd;
 diff --git a/Meta/CMake/cmake_options.cmake b/Meta/CMake/cmake_options.cmake
-index d290b5b2d6e..7ce8d7a6d0f 100644
+index d290b5b..7ce8d7a 100644
 --- a/Meta/CMake/cmake_options.cmake
 +++ b/Meta/CMake/cmake_options.cmake
 @@ -22,7 +22,24 @@ else()
@@ -109,7 +109,7 @@ index d290b5b2d6e..7ce8d7a6d0f 100644
  option(ENABLE_INSTALL_FREEDESKTOP_FILES "Enable installing .desktop and .service files" ${freedesktop_files_default})
  option(LADYBIRD_ENABLE_CPPTRACE "Enable use of cpptrace as the default library for stacktraces. If not available falls back to backtrace.h" ON)
 diff --git a/UI/CMakeLists.txt b/UI/CMakeLists.txt
-index 605ee377848..82ea00dfbce 100644
+index 605ee37..82ea00d 100644
 --- a/UI/CMakeLists.txt
 +++ b/UI/CMakeLists.txt
 @@ -49,6 +49,8 @@ endfunction()
@@ -123,7 +123,7 @@ index 605ee377848..82ea00dfbce 100644
  endif()
 diff --git a/UI/Haiku/Application.cpp b/UI/Haiku/Application.cpp
 new file mode 100644
-index 00000000000..07977c8ffec
+index 0000000..07977c8
 --- /dev/null
 +++ b/UI/Haiku/Application.cpp
 @@ -0,0 +1,468 @@
@@ -597,7 +597,7 @@ index 00000000000..07977c8ffec
 +}
 diff --git a/UI/Haiku/Application.h b/UI/Haiku/Application.h
 new file mode 100644
-index 00000000000..ffc942c31d0
+index 0000000..ffc942c
 --- /dev/null
 +++ b/UI/Haiku/Application.h
 @@ -0,0 +1,110 @@
@@ -713,10 +713,10 @@ index 00000000000..ffc942c31d0
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 00000000000..7f01d1febf3
+index 0000000000..e2d4a38087
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,441 @@
+@@ -0,0 +1,559 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -733,11 +733,19 @@ index 00000000000..7f01d1febf3
 +#include <UI/Haiku/TabStrip.h>
 +#include <UI/Haiku/WindowModel.h>
 +
++#include <AK/Vector.h>
++
++#include <AppDefs.h>
 +#include <Button.h>
 +#include <CardLayout.h>
++#include <Entry.h>
++#include <FilePanel.h>
++#include <Path.h>
 +#include <GroupView.h>
 +#include <LayoutBuilder.h>
++#include <MenuItem.h>
 +#include <MessageFilter.h>
++#include <PopUpMenu.h>
 +#include <String.h>
 +#include <TextControl.h>
 +#include <TextView.h>
@@ -839,7 +847,19 @@ index 00000000000..7f01d1febf3
 +    AddShortcut(B_RIGHT_ARROW, B_COMMAND_KEY | B_SHIFT_KEY, new BMessage(kMsgForward));
 +}
 +
-+BrowserWindow::~BrowserWindow() = default;
++BrowserWindow::~BrowserWindow()
++{
++    clear_file_picker();
++}
++
++void BrowserWindow::clear_file_picker()
++{
++    delete m_file_picker; // deletes the panel, its window, and the OK BMessage it adopted
++    m_file_picker = nullptr;
++    delete m_file_picker_filter; // the panel does not own its ref filter
++    m_file_picker_filter = nullptr;
++    m_file_picker_pending = false;
++}
 +
 +void BrowserWindow::post_to_model(Function<void(WindowModel&)> task)
 +{
@@ -952,6 +972,58 @@ index 00000000000..7f01d1febf3
 +    m_reload_button->SetLabel(state.loading ? "Stop" : "Reload");
 +}
 +
++// Build and run the native <select> menu for a tab's page. It opens at the control -- screen coordinates derived
++// from that tab's PageView -- and blocks this window thread while the user chooses, as a modal menu should; the
++// chosen option id, or none on cancel/dismiss, is posted back to the Core thread. The engine holds the element
++// open until that reply, so every exit path reports exactly once.
++void BrowserWindow::show_select_dropdown(u64 tab_id, BMessage const& request)
++{
++    auto it = m_tabs.find(tab_id);
++    if (it == m_tabs.end()) {
++        post_to_tab(tab_id, [](Tab& tab) { tab.select_dropdown_closed({}); });
++        return;
++    }
++
++    auto* menu = new BPopUpMenu("select", false, false);
++    int32 count = request.GetInt32("count", 0);
++    for (int32 i = 0; i < count; ++i) {
++        int32 kind = request.GetInt32("kind", i, 0);
++        if (kind == 3) {
++            menu->AddSeparatorItem();
++            continue;
++        }
++        char const* raw_label = nullptr;
++        if (request.FindString("label", i, &raw_label) != B_OK || raw_label == nullptr)
++            raw_label = "";
++        BString label;
++        if (kind == 1)
++            label << "    "; // indent a grouped option under its heading
++        label << raw_label;
++
++        auto* item_message = new BMessage(kMsgShowSelectDropdown);
++        item_message->AddInt32("opt_id", request.GetInt32("opt_id", i, -1));
++        auto* item = new BMenuItem(label.String(), item_message);
++        item->SetMarked(request.GetBool("selected", i, false));
++        if (kind == 2 || request.GetBool("disabled", i, false))
++            item->SetEnabled(false);
++        menu->AddItem(item);
++    }
++
++    BPoint where = it->value.page_view->ConvertToScreen(
++        BPoint(request.GetInt32("x", 0), request.GetInt32("y", 0)));
++    BMenuItem* chosen = menu->Go(where, false, true);
++
++    Optional<u32> selected_id;
++    if (chosen != nullptr && chosen->Message() != nullptr) {
++        int32 opt_id = chosen->Message()->GetInt32("opt_id", -1);
++        if (opt_id >= 0)
++            selected_id = static_cast<u32>(opt_id);
++    }
++    delete menu;
++
++    post_to_tab(tab_id, [selected_id](Tab& tab) { tab.select_dropdown_closed(selected_id); });
++}
++
 +void BrowserWindow::MessageReceived(BMessage* message)
 +{
 +    uint64 tab_id = 0;
@@ -1040,6 +1112,24 @@ index 00000000000..7f01d1febf3
 +    case kMsgConfirmQuit:
 +        show_quit_confirmation(BMessenger(this), message->GetString("reason", ""));
 +        return;
++    case kMsgShowFilePicker: {
++        clear_file_picker(); // one picker per window; a file input needs a click, which only the focused tab has
++        auto picker = show_file_picker(BMessenger(this), *message);
++        m_file_picker = picker.panel;
++        m_file_picker_filter = picker.filter;
++        m_file_picker_pending = true;
++        m_file_picker_tab = tab_id;
++        m_file_picker_id = message->GetUInt64("picker", 0);
++        return;
++    }
++    case kMsgDismissFilePicker:
++        // Core already resolved the view (the tab is closing); just take the panel down.
++        if (m_file_picker_pending && m_file_picker_id == message->GetUInt64("picker", 0))
++            clear_file_picker();
++        return;
++    case kMsgShowSelectDropdown:
++        show_select_dropdown(tab_id, *message);
++        return;
 +
 +    // ---- Dialog replies ----
 +    case kMsgAlertClosed: {
@@ -1084,6 +1174,34 @@ index 00000000000..7f01d1febf3
 +    case kMsgQuitConfirmed:
 +        if (message->GetInt32("which", 0) == 1)
 +            Application::post_to_core([] { Application::the().quit_confirmed(); });
++        return;
++    case kMsgFilePicked: {
++        // BFilePanel OK. Convert the chosen entry_refs to paths, resolve on the Core thread, then drop the panel.
++        if (!m_file_picker_pending || m_file_picker_id != message->GetUInt64("picker", 0))
++            return;
++        Vector<ByteString> paths;
++        entry_ref ref;
++        for (int32 i = 0; message->FindRef("refs", i, &ref) == B_OK; ++i) {
++            BPath path;
++            if (BEntry(&ref, true).GetPath(&path) == B_OK)
++                paths.append(ByteString { path.Path() });
++        }
++        auto picker_id = m_file_picker_id;
++        auto picker_tab = m_file_picker_tab;
++        clear_file_picker();
++        post_to_tab(picker_tab, [picker_id, paths = move(paths)](Tab& tab) mutable {
++            tab.file_picker_closed(picker_id, move(paths));
++        });
++        return;
++    }
++    case B_CANCEL:
++        // BFilePanel cancelled or closed. "old_what" tells it apart from any other cancel-capable panel.
++        if (m_file_picker_pending && message->GetInt32("old_what", 0) == static_cast<int32>(kMsgFilePicked)) {
++            auto picker_id = m_file_picker_id;
++            auto picker_tab = m_file_picker_tab;
++            clear_file_picker();
++            post_to_tab(picker_tab, [picker_id](Tab& tab) { tab.file_picker_closed(picker_id, {}); });
++        }
 +        return;
 +
 +    // ---- Controls and shortcuts ----
@@ -1160,10 +1278,10 @@ index 00000000000..7f01d1febf3
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 00000000000..5a0df7a41c5
+index 0000000000..be4823191f
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,92 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1182,6 +1300,8 @@ index 00000000000..5a0df7a41c5
 +
 +class BButton;
 +class BCardLayout;
++class BFilePanel;
++class BRefFilter;
 +class BTextControl;
 +
 +namespace Ladybird {
@@ -1222,6 +1342,8 @@ index 00000000000..5a0df7a41c5
 +    void activate_tab(u64 tab_id, bool activate_window);
 +    void apply_current_tab_state();
 +    void set_location_text(ByteString const&);
++    void clear_file_picker();
++    void show_select_dropdown(u64 tab_id, BMessage const& request);
 +
 +    u64 m_model_id { 0 };
 +    Optional<u64> m_current_tab_id;
@@ -1237,6 +1359,16 @@ index 00000000000..5a0df7a41c5
 +    BCardLayout* m_pages { nullptr };
 +
 +    HashMap<u64, BMessenger> m_open_dialogs; // dialog id -> its panel
++
++    // The one <input type=file> picker this window has open. A picker needs a user gesture, so only the focused
++    // tab can raise one; the window keeps a single pending slot and resolves it on the Core thread. It owns the
++    // ref filter (the panel does not) and deletes both in clear_file_picker().
++    BFilePanel* m_file_picker { nullptr };
++    BRefFilter* m_file_picker_filter { nullptr };
++    bool m_file_picker_pending { false };
++    u64 m_file_picker_tab { 0 };
++    u64 m_file_picker_id { 0 };
++
 +    HashMap<u64, BMessenger> m_open_color_pickers; // color picker id -> its panel
 +    bool m_may_quit { false };
 +};
@@ -1244,10 +1376,10 @@ index 00000000000..5a0df7a41c5
 +}
 diff --git a/UI/Haiku/CMakeLists.txt b/UI/Haiku/CMakeLists.txt
 new file mode 100644
-index 00000000000..cb13563d7c7
+index 0000000000..8300125849
 --- /dev/null
 +++ b/UI/Haiku/CMakeLists.txt
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,49 @@
 +# Native Haiku (DeBeOS) chrome for Ladybird.
 +#
 +# Threading model, which every file here follows (see Application.h):
@@ -1268,10 +1400,11 @@ index 00000000000..cb13563d7c7
 +    WindowModel.cpp
 +)
 +
-+# libbe only: BApplication/BWindow/BView/BBitmap/BTextControl/BAlert/BClipboard.
++# libbe: BApplication/BWindow/BView/BBitmap/BTextControl/BAlert/BClipboard.
++# libtracker: BFilePanel, the native <input type=file> picker (issue #9).
 +# Every NEEDED entry becomes a package requirement, so nothing is linked
-+# speculatively (libtracker/libtranslation are not used).
-+target_link_libraries(ladybird PRIVATE be LibFileSystem)
++# speculatively (libtranslation is not used).
++target_link_libraries(ladybird PRIVATE be tracker LibFileSystem)
 +
 +# OUTPUT_NAME "Ladybird" (WebDriver launches a binary of that name,
 +# Services/WebDriver/main.cpp) and share/Lagom resources in the build tree.
@@ -1298,10 +1431,10 @@ index 00000000000..cb13563d7c7
 +)
 diff --git a/UI/Haiku/Dialogs.cpp b/UI/Haiku/Dialogs.cpp
 new file mode 100644
-index 00000000000..8f4f5f5e5e8
+index 0000000000..1a8d755012
 --- /dev/null
 +++ b/UI/Haiku/Dialogs.cpp
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,347 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1320,6 +1453,13 @@ index 00000000000..8f4f5f5e5e8
 +#include <StringView.h>
 +#include <TextControl.h>
 +#include <Window.h>
++
++#include <Entry.h>
++#include <FilePanel.h>
++#include <Message.h>
++#include <Node.h>
++
++#include <AK/Vector.h>
 +
 +namespace Ladybird {
 +
@@ -1557,13 +1697,97 @@ index 00000000000..8f4f5f5e5e8
 +    alert->Go(new BInvoker(new BMessage(kMsgQuitConfirmed), target)); // "which": 1 = Quit
 +}
 +
++namespace {
++
++// Honors the <input> accept attribute. The hook hands over concrete MIME types and extensions plus the three
++// broad categories (audio/image/video); a ref passes if its extension matches, or its sniffed MIME type matches
++// a listed type or category. Directories always pass so the user can navigate, an empty accept list passes
++// everything, and a not-yet-sniffed (null) MIME type is never used to reject -- a matching file is never hidden.
++class AcceptRefFilter final : public BRefFilter {
++public:
++    explicit AcceptRefFilter(BMessage const& request)
++    {
++        char const* value = nullptr;
++        for (int32 i = 0; request.FindString("ext", i, &value) == B_OK; ++i)
++            m_extensions.append(BString(value));
++        for (int32 i = 0; request.FindString("mime", i, &value) == B_OK; ++i)
++            m_mime_types.append(BString(value));
++        int32 category = 0;
++        for (int32 i = 0; request.FindInt32("cat", i, &category) == B_OK; ++i)
++            m_categories.append(category);
++        m_has_filter = !m_extensions.is_empty() || !m_mime_types.is_empty() || !m_categories.is_empty();
++    }
++
++    virtual bool Filter(entry_ref const* ref, BNode* node, struct stat_beos*, char const* mime_type) override
++    {
++        if (node != nullptr && node->IsDirectory())
++            return true;
++        if (!m_has_filter)
++            return true;
++
++        BString name(ref->name);
++        for (auto const& extension : m_extensions) {
++            BString suffix(".");
++            suffix += extension;
++            if (name.IEndsWith(suffix))
++                return true;
++        }
++
++        if (mime_type != nullptr) {
++            BString type(mime_type);
++            for (auto const& listed : m_mime_types) {
++                if (type.ICompare(listed) == 0)
++                    return true;
++                if (listed.EndsWith("/*")) {
++                    BString prefix(listed);
++                    prefix.Truncate(prefix.Length() - 1); // "type/*" -> "type/"
++                    if (type.IStartsWith(prefix))
++                        return true;
++                }
++            }
++            for (auto category : m_categories) {
++                char const* prefix = category == 0 ? "audio/" : category == 1 ? "image/" : category == 2 ? "video/" : "";
++                if (prefix[0] != '\0' && type.IStartsWith(prefix))
++                    return true;
++            }
++        }
++        return false;
++    }
++
++private:
++    AK::Vector<BString> m_extensions;
++    AK::Vector<BString> m_mime_types;
++    AK::Vector<int32> m_categories;
++    bool m_has_filter { false };
++};
++
++}
++
++// The BFilePanel adopts the OK BMessage (deleted with the panel); it does not own its ref filter, so the
++// window keeps and deletes that. One picker per window, so no id is needed to route the reply back.
++FilePicker show_file_picker(BMessenger target, BMessage const& request)
++{
++    auto multiple = request.GetBool("multiple", false);
++
++    auto* reply = new BMessage(kMsgFilePicked);
++    reply->AddUInt64("tab", request.GetUInt64("tab", 0));
++    reply->AddUInt64("picker", request.GetUInt64("picker", 0));
++
++    auto* filter = new AcceptRefFilter(request);
++    auto* panel = new BFilePanel(B_OPEN_PANEL, &target, nullptr, B_FILE_NODE, multiple, reply, filter, false, true);
++    panel->SetButtonLabel(B_DEFAULT_BUTTON, multiple ? "Select" : "Open");
++    panel->Show();
++
++    return { panel, filter };
++}
++
 +}
 diff --git a/UI/Haiku/Dialogs.h b/UI/Haiku/Dialogs.h
 new file mode 100644
-index 00000000000..5d372369470
+index 0000000000..47ab19cd70
 --- /dev/null
 +++ b/UI/Haiku/Dialogs.h
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,38 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1577,6 +1801,10 @@ index 00000000000..5d372369470
 +#include <Messenger.h>
 +#include <SupportDefs.h>
 +
++class BFilePanel;
++class BMessage;
++class BRefFilter;
++
 +namespace Ladybird {
 +
 +// JavaScript dialogs and the quit confirmation. [W] only. Every panel is asynchronous: it replies to `target` with a
@@ -1588,10 +1816,19 @@ index 00000000000..5d372369470
 +BMessenger show_color_picker(BMessenger target, u64 tab_id, u64 picker_id, uint8 r, uint8 g, uint8 b);
 +void show_quit_confirmation(BMessenger target, char const* reason);
 +
++// A native <input type=file> picker: a BFilePanel targeting `target`, which replies with kMsgFilePicked (the
++// chosen entry_refs) or B_CANCEL. The caller owns both returned pointers and deletes them once the panel has
++// replied. `request` carries "multiple" (bool) and the accept list as "ext"/"mime" strings and "cat" int32s.
++struct FilePicker {
++    BFilePanel* panel { nullptr };
++    BRefFilter* filter { nullptr };
++};
++FilePicker show_file_picker(BMessenger target, BMessage const& request);
++
 +}
 diff --git a/UI/Haiku/KeyMapping.cpp b/UI/Haiku/KeyMapping.cpp
 new file mode 100644
-index 00000000000..bb7672eb8a5
+index 0000000..bb7672e
 --- /dev/null
 +++ b/UI/Haiku/KeyMapping.cpp
 @@ -0,0 +1,183 @@
@@ -1780,7 +2017,7 @@ index 00000000000..bb7672eb8a5
 +}
 diff --git a/UI/Haiku/KeyMapping.h b/UI/Haiku/KeyMapping.h
 new file mode 100644
-index 00000000000..b97bda52229
+index 0000000..b97bda5
 --- /dev/null
 +++ b/UI/Haiku/KeyMapping.h
 @@ -0,0 +1,47 @@
@@ -1833,7 +2070,7 @@ index 00000000000..b97bda52229
 +}
 diff --git a/UI/Haiku/Ladybird.rdef b/UI/Haiku/Ladybird.rdef
 new file mode 100644
-index 00000000000..7d560906ec4
+index 0000000..0da057d
 --- /dev/null
 +++ b/UI/Haiku/Ladybird.rdef
 @@ -0,0 +1,62 @@
@@ -1899,12 +2136,13 @@ index 00000000000..7d560906ec4
 +	$"BA3CBBD1BA6DBB70BAB7BB3CBB1BBB3CBB97BB70BC26BBD1BCC8BC61BD78BD15"
 +	$"BE34BDE8BEF8BECF030A000100000A010101000A020102100117822204"
 +};
+
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 00000000000..56b7d66688e
+index 0000000000..8a44aa7551
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,72 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1946,6 +2184,8 @@ index 00000000000..56b7d66688e
 +    kMsgShowPrompt = four_cc('l', 'b', 'D', 'P'),     // same, plus "default" string
 +    kMsgDismissDialogs = four_cc('l', 'b', 'D', 'X'), // "tab" u64, "dialog" u64
 +    kMsgConfirmQuit = four_cc('l', 'b', 'C', 'Q'),    // "reason" string; downloads would be lost
++    kMsgShowFilePicker = four_cc('l', 'b', 'D', 'F'), // "tab" u64, "picker" u64, "multiple" bool; accept as "ext"/"mime" strings, "cat" int32s
++    kMsgShowSelectDropdown = four_cc('l', 'b', 'S', 'd'), // "tab" u64, "x"/"y"/"min_width"/"count" int32, repeated "kind"/"label"/"opt_id"/"selected"/"disabled"
 +    kMsgShowColorPicker = four_cc('l', 'b', 'K', 'p'),   // "tab" u64, "picker" u64, "r"/"g"/"b" int32 (sRGB 0-255)
 +    kMsgDismissColorPicker = four_cc('l', 'b', 'K', 'd'), // "tab" u64, "picker" u64
 +
@@ -1963,6 +2203,8 @@ index 00000000000..56b7d66688e
 +    kMsgConfirmClosed = four_cc('l', 'b', 'C', 'c'),  // "tab" u64, "dialog" u64, "which" int32 (BAlert button index)
 +    kMsgPromptClosed = four_cc('l', 'b', 'P', 'c'),   // "tab" u64, "dialog" u64, "accepted" bool, "text" string
 +    kMsgQuitConfirmed = four_cc('l', 'b', 'Q', 'c'),  // "which" int32
++    kMsgFilePicked = four_cc('l', 'b', 'F', 'p'),     // BFilePanel reply to [W]: "refs" entry_refs on OK (B_CANCEL on cancel)
++    kMsgDismissFilePicker = four_cc('l', 'b', 'D', 'f'), // "tab" u64, "picker" u64: Core resolved the picker (tab closing)
 +    kMsgColorPickerChanged = four_cc('l', 'b', 'K', 'u'), // "tab" u64, "picker" u64, "r"/"g"/"b" int32 (live)
 +    kMsgColorPickerClosed = four_cc('l', 'b', 'K', 'c'),  // "tab" u64, "picker" u64, "accepted" bool, "r"/"g"/"b" int32
 +
@@ -1975,7 +2217,7 @@ index 00000000000..56b7d66688e
 +}
 diff --git a/UI/Haiku/PageView.cpp b/UI/Haiku/PageView.cpp
 new file mode 100644
-index 00000000000..dabdec78788
+index 0000000..dabdec7
 --- /dev/null
 +++ b/UI/Haiku/PageView.cpp
 @@ -0,0 +1,444 @@
@@ -2425,7 +2667,7 @@ index 00000000000..dabdec78788
 +}
 diff --git a/UI/Haiku/PageView.h b/UI/Haiku/PageView.h
 new file mode 100644
-index 00000000000..4a206a2ca32
+index 0000000..4a206a2
 --- /dev/null
 +++ b/UI/Haiku/PageView.h
 @@ -0,0 +1,67 @@
@@ -2498,7 +2740,7 @@ index 00000000000..4a206a2ca32
 +}
 diff --git a/UI/Haiku/PresentSurface.h b/UI/Haiku/PresentSurface.h
 new file mode 100644
-index 00000000000..c5a21e57393
+index 0000000..c5a21e5
 --- /dev/null
 +++ b/UI/Haiku/PresentSurface.h
 @@ -0,0 +1,58 @@
@@ -2562,10 +2804,10 @@ index 00000000000..c5a21e57393
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 00000000000..2b17b5c54bb
+index 0000000000..a4251cac1c
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,352 @@
+@@ -0,0 +1,474 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2574,10 +2816,13 @@ index 00000000000..2b17b5c54bb
 +
 +#include <AK/StringBuilder.h>
 +#include <LibCore/EventLoop.h>
++#include <LibWebCommon/HTML/FileFilter.h>
++#include <LibWebCommon/HTML/SelectedFile.h>
 +#include <LibWebView/Application.h>
 +#include <LibWebView/Menu.h>
 +#include <LibWebCommon/HTML/ColorPickerUpdateState.h>
 +#include <LibWebView/URL.h>
++#include <LibWebView/Utilities.h>
 +#include <UI/Haiku/Application.h>
 +#include <UI/Haiku/Messages.h>
 +#include <UI/Haiku/Tab.h>
@@ -2671,6 +2916,19 @@ index 00000000000..2b17b5c54bb
 +    // WebDriver's Accept/Dismiss Alert resolve the dialog here, on Core; the window only closes its panel.
 +    m_view->on_request_accept_dialog = [this] { resolve_pending_dialog(true); };
 +    m_view->on_request_dismiss_dialog = [this] { resolve_pending_dialog(false); };
++
++    // <input type=file>. WebContent blocks the page until file_picker_closed() answers, so an unset hook would
++    // hang every file input; a cancel still answers, with an empty selection.
++    m_view->on_request_file_picker = [this](Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple) {
++        request_file_picker(accepted_file_types, allow_multiple);
++    };
++
++    // Native <select> dropdown. The menu itself is a BPopUpMenu built and run on the window thread (nothing here
++    // may touch a BView); the chosen option id, or none, returns through select_dropdown_closed(). The engine
++    // holds the control open until exactly one of those arrives.
++    m_view->on_request_select_dropdown = [this](Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items) {
++        request_select_dropdown(content_position, minimum_width, move(items));
++    };
 +
 +    // <input type=color>: ViewImplementation.h hands us the current color and expects
 +    // color_picker_update(Optional<Color>, Update|Closed) back -- Update on each live change, Closed on dismiss.
@@ -2809,6 +3067,7 @@ index 00000000000..2b17b5c54bb
 +{
 +    m_suppress_dialogs_until_navigation = true;
 +    resolve_pending_dialog(false);
++    resolve_pending_file_picker();
 +    resolve_pending_color_picker();
 +
 +    if (!m_view->needs_beforeunload_check()) {
@@ -2917,13 +3176,118 @@ index 00000000000..2b17b5c54bb
 +        m_view->prompt_closed({});
 +}
 +
++// A file input was clicked. Flatten the accept filter for the window and ask it to raise a BFilePanel; the
++// window answers through file_picker_closed(). The three FileFilter::FileType values (Audio=0, Image=1,
++// Video=2) travel as "cat" indices, concrete MIME types as "mime", extensions as "ext".
++void Tab::request_file_picker(Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple)
++{
++    m_file_picker_pending = true;
++    m_file_picker_id = m_next_file_picker_id++;
++
++    BMessage request(kMsgShowFilePicker);
++    request.AddUInt64("picker", m_file_picker_id);
++    request.AddBool("multiple", allow_multiple == Web::HTML::AllowMultipleFiles::Yes);
++    for (auto const& filter : accepted_file_types.filters) {
++        filter.visit(
++            [&](Web::HTML::FileFilter::FileType type) { request.AddInt32("cat", static_cast<int32>(type)); },
++            [&](Web::HTML::FileFilter::MimeType const& mime) { request.AddString("mime", mime.value.to_byte_string().characters()); },
++            [&](Web::HTML::FileFilter::Extension const& extension) { request.AddString("ext", extension.value.to_byte_string().characters()); });
++    }
++    send(request);
++}
++
++// Reply from the window's BFilePanel (via post_to_tab). A stale id -- the picker was already resolved by a tab
++// close -- is ignored. An empty path list (cancel) still resolves the view, unblocking the page.
++void Tab::file_picker_closed(u64 picker_id, Vector<ByteString> paths)
++{
++    if (!m_file_picker_pending || picker_id != m_file_picker_id)
++        return;
++    m_file_picker_pending = false;
++
++    Vector<Web::HTML::SelectedFile> selected_files;
++    for (auto const& path : paths) {
++        if (auto file = WebView::create_selected_file(path); !file.is_error())
++            selected_files.append(file.release_value());
++    }
++    m_view->file_picker_closed(move(selected_files));
++}
++
++// The tab is closing with a picker still open: resolve the view so WebContent is not left blocked, then tell
++// the window to take the panel down.
++void Tab::resolve_pending_file_picker()
++{
++    if (!m_file_picker_pending)
++        return;
++    auto picker_id = m_file_picker_id;
++    m_file_picker_pending = false;
++    m_view->file_picker_closed({});
++    BMessage dismiss(kMsgDismissFilePicker);
++    dismiss.AddUInt64("picker", picker_id);
++    send(dismiss);
++}
++
++// Flatten the engine's Vector<SelectItem> (options, option groups, separators) into parallel BMessage fields the
++// window thread can turn into BMenuItems without seeing a single LibWeb type, then hand it over. content_position
++// arrives in device pixels, which this UI maps 1:1 onto PageView coordinates (PageView::enqueue_mouse_event feeds
++// BView points straight to the engine as device pixels), so the window can convert it with ConvertToScreen().
++void Tab::request_select_dropdown(Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items)
++{
++    BMessage request(kMsgShowSelectDropdown);
++    request.AddInt32("x", content_position.x());
++    request.AddInt32("y", content_position.y());
++    request.AddInt32("min_width", minimum_width);
++
++    // kind: 0 option, 1 grouped option (indented), 2 group heading (disabled), 3 separator.
++    auto add_option = [&request](Web::HTML::SelectItemOption const& option, bool grouped) {
++        request.AddInt32("kind", grouped ? 1 : 0);
++        request.AddString("label", option.label.to_byte_string().characters());
++        request.AddInt32("opt_id", static_cast<int32>(option.id));
++        request.AddBool("selected", option.selected);
++        request.AddBool("disabled", option.disabled);
++    };
++
++    int32 count = 0;
++    for (auto const& item : items) {
++        if (item.has<Web::HTML::SelectItemOptionGroup>()) {
++            auto const& group = item.get<Web::HTML::SelectItemOptionGroup>();
++            request.AddInt32("kind", 2);
++            request.AddString("label", group.label.to_byte_string().characters());
++            request.AddInt32("opt_id", -1);
++            request.AddBool("selected", false);
++            request.AddBool("disabled", true);
++            ++count;
++            for (auto const& option : group.items) {
++                add_option(option, true);
++                ++count;
++            }
++        } else if (item.has<Web::HTML::SelectItemOption>()) {
++            add_option(item.get<Web::HTML::SelectItemOption>(), false);
++            ++count;
++        } else {
++            request.AddInt32("kind", 3);
++            request.AddString("label", "");
++            request.AddInt32("opt_id", -1);
++            request.AddBool("selected", false);
++            request.AddBool("disabled", true);
++            ++count;
++        }
++    }
++    request.AddInt32("count", count);
++    send(request);
++}
++
++void Tab::select_dropdown_closed(Optional<u32> selected_id)
++{
++    m_view->select_dropdown_closed(selected_id);
++}
++
 +}
 diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
 new file mode 100644
-index 00000000000..e38f6fba42c
+index 0000000000..9d6a6a389d
 --- /dev/null
 +++ b/UI/Haiku/Tab.h
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,104 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2935,8 +3299,14 @@ index 00000000000..e38f6fba42c
 +#include <AK/ByteString.h>
 +#include <AK/NonnullOwnPtr.h>
 +#include <AK/String.h>
++#include <AK/Vector.h>
++#include <LibWebCommon/Forward.h>
 +#include <LibWebView/Forward.h>
 +#include <UI/Haiku/WebViewBridge.h>
++
++namespace Web::HTML {
++struct FileFilter;
++}
 +
 +class BMessage;
 +
@@ -2967,6 +3337,11 @@ index 00000000000..e38f6fba42c
 +    void alert_closed(u64 dialog_id);
 +    void confirm_closed(u64 dialog_id, bool accepted);
 +    void prompt_closed(u64 dialog_id, Optional<String> text);
++    // Reply from the window's native <select> dropdown; {} means the menu closed without a choice.
++    void select_dropdown_closed(Optional<u32> selected_id);
++
++    // The window's BFilePanel answering <input type=file>, with the chosen paths (empty if the user cancelled).
++    void file_picker_closed(u64 picker_id, Vector<ByteString> paths);
 +
 +    // Replies from the window's native color picker (<input type=color>). Stale ids are ignored.
 +    void color_picker_changed(u64 picker_id, Gfx::Color color);
@@ -2992,6 +3367,9 @@ index 00000000000..e38f6fba42c
 +    void publish_loading_state();
 +    void show_dialog(DialogType, Utf16String const& message, Utf16String const& default_text = {});
 +    void resolve_pending_dialog(bool accepted);
++    void request_file_picker(Web::HTML::FileFilter const&, Web::HTML::AllowMultipleFiles);
++    void resolve_pending_file_picker();
++    void request_select_dropdown(Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items);
 +    void resolve_pending_color_picker();
 +
 +    WindowModel& m_model;
@@ -3005,6 +3383,10 @@ index 00000000000..e38f6fba42c
 +    Utf16String m_pending_prompt_text;
 +    u64 m_next_dialog_id { 1 };
 +
++    bool m_file_picker_pending { false };
++    u64 m_file_picker_id { 0 };
++    u64 m_next_file_picker_id { 1 };
++
 +    u64 m_pending_color_picker_id { 0 };
 +    u64 m_next_color_picker_id { 1 };
 +};
@@ -3012,7 +3394,7 @@ index 00000000000..e38f6fba42c
 +}
 diff --git a/UI/Haiku/TabStrip.cpp b/UI/Haiku/TabStrip.cpp
 new file mode 100644
-index 00000000000..2b86f12e862
+index 0000000..2b86f12
 --- /dev/null
 +++ b/UI/Haiku/TabStrip.cpp
 @@ -0,0 +1,141 @@
@@ -3159,7 +3541,7 @@ index 00000000000..2b86f12e862
 +}
 diff --git a/UI/Haiku/TabStrip.h b/UI/Haiku/TabStrip.h
 new file mode 100644
-index 00000000000..e96bbb827e7
+index 0000000..e96bbb8
 --- /dev/null
 +++ b/UI/Haiku/TabStrip.h
 @@ -0,0 +1,54 @@
@@ -3219,7 +3601,7 @@ index 00000000000..e96bbb827e7
 +}
 diff --git a/UI/Haiku/WebViewBridge.cpp b/UI/Haiku/WebViewBridge.cpp
 new file mode 100644
-index 00000000000..572af6afea4
+index 0000000..572af6a
 --- /dev/null
 +++ b/UI/Haiku/WebViewBridge.cpp
 @@ -0,0 +1,328 @@
@@ -3553,7 +3935,7 @@ index 00000000000..572af6afea4
 +}
 diff --git a/UI/Haiku/WebViewBridge.h b/UI/Haiku/WebViewBridge.h
 new file mode 100644
-index 00000000000..ee9067c7613
+index 0000000..ee9067c
 --- /dev/null
 +++ b/UI/Haiku/WebViewBridge.h
 @@ -0,0 +1,79 @@
@@ -3638,7 +4020,7 @@ index 00000000000..ee9067c7613
 +}
 diff --git a/UI/Haiku/WindowModel.cpp b/UI/Haiku/WindowModel.cpp
 new file mode 100644
-index 00000000000..df035882f89
+index 0000000..df03588
 --- /dev/null
 +++ b/UI/Haiku/WindowModel.cpp
 @@ -0,0 +1,243 @@
@@ -3887,7 +4269,7 @@ index 00000000000..df035882f89
 +}
 diff --git a/UI/Haiku/WindowModel.h b/UI/Haiku/WindowModel.h
 new file mode 100644
-index 00000000000..ffb852174e6
+index 0000000..ffb8521
 --- /dev/null
 +++ b/UI/Haiku/WindowModel.h
 @@ -0,0 +1,78 @@
@@ -3971,7 +4353,7 @@ index 00000000000..ffb852174e6
 +}
 diff --git a/UI/Haiku/main.cpp b/UI/Haiku/main.cpp
 new file mode 100644
-index 00000000000..8263c4fcf3d
+index 0000000..8263c4f
 --- /dev/null
 +++ b/UI/Haiku/main.cpp
 @@ -0,0 +1,140 @@
