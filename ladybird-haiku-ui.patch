@@ -713,10 +713,10 @@ index 0000000..ffc942c
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..a7af3ea4c4
+index 0000000000..89c9dbf581
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,474 @@
+@@ -0,0 +1,531 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -743,7 +743,9 @@ index 0000000000..a7af3ea4c4
 +#include <Path.h>
 +#include <GroupView.h>
 +#include <LayoutBuilder.h>
++#include <MenuItem.h>
 +#include <MessageFilter.h>
++#include <PopUpMenu.h>
 +#include <String.h>
 +#include <TextControl.h>
 +#include <TextView.h>
@@ -970,6 +972,58 @@ index 0000000000..a7af3ea4c4
 +    m_reload_button->SetLabel(state.loading ? "Stop" : "Reload");
 +}
 +
++// Build and run the native <select> menu for a tab's page. It opens at the control -- screen coordinates derived
++// from that tab's PageView -- and blocks this window thread while the user chooses, as a modal menu should; the
++// chosen option id, or none on cancel/dismiss, is posted back to the Core thread. The engine holds the element
++// open until that reply, so every exit path reports exactly once.
++void BrowserWindow::show_select_dropdown(u64 tab_id, BMessage const& request)
++{
++    auto it = m_tabs.find(tab_id);
++    if (it == m_tabs.end()) {
++        post_to_tab(tab_id, [](Tab& tab) { tab.select_dropdown_closed({}); });
++        return;
++    }
++
++    auto* menu = new BPopUpMenu("select", false, false);
++    int32 count = request.GetInt32("count", 0);
++    for (int32 i = 0; i < count; ++i) {
++        int32 kind = request.GetInt32("kind", i, 0);
++        if (kind == 3) {
++            menu->AddSeparatorItem();
++            continue;
++        }
++        char const* raw_label = nullptr;
++        if (request.FindString("label", i, &raw_label) != B_OK || raw_label == nullptr)
++            raw_label = "";
++        BString label;
++        if (kind == 1)
++            label << "    "; // indent a grouped option under its heading
++        label << raw_label;
++
++        auto* item_message = new BMessage(kMsgShowSelectDropdown);
++        item_message->AddInt32("opt_id", request.GetInt32("opt_id", i, -1));
++        auto* item = new BMenuItem(label.String(), item_message);
++        item->SetMarked(request.GetBool("selected", i, false));
++        if (kind == 2 || request.GetBool("disabled", i, false))
++            item->SetEnabled(false);
++        menu->AddItem(item);
++    }
++
++    BPoint where = it->value.page_view->ConvertToScreen(
++        BPoint(request.GetInt32("x", 0), request.GetInt32("y", 0)));
++    BMenuItem* chosen = menu->Go(where, false, true);
++
++    Optional<u32> selected_id;
++    if (chosen != nullptr && chosen->Message() != nullptr) {
++        int32 opt_id = chosen->Message()->GetInt32("opt_id", -1);
++        if (opt_id >= 0)
++            selected_id = static_cast<u32>(opt_id);
++    }
++    delete menu;
++
++    post_to_tab(tab_id, [selected_id](Tab& tab) { tab.select_dropdown_closed(selected_id); });
++}
++
 +void BrowserWindow::MessageReceived(BMessage* message)
 +{
 +    uint64 tab_id = 0;
@@ -1059,6 +1113,9 @@ index 0000000000..a7af3ea4c4
 +        // Core already resolved the view (the tab is closing); just take the panel down.
 +        if (m_file_picker_pending && m_file_picker_id == message->GetUInt64("picker", 0))
 +            clear_file_picker();
++        return;
++    case kMsgShowSelectDropdown:
++        show_select_dropdown(tab_id, *message);
 +        return;
 +
 +    // ---- Dialog replies ----
@@ -1193,10 +1250,10 @@ index 0000000000..a7af3ea4c4
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000000..7a34113a7c
+index 0000000000..2c081b4f36
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,91 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1258,6 +1315,7 @@ index 0000000000..7a34113a7c
 +    void apply_current_tab_state();
 +    void set_location_text(ByteString const&);
 +    void clear_file_picker();
++    void show_select_dropdown(u64 tab_id, BMessage const& request);
 +
 +    u64 m_model_id { 0 };
 +    Optional<u64> m_current_tab_id;
@@ -1942,10 +2000,10 @@ index 0000000..0da057d
 
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 0000000000..c936e2ba9b
+index 0000000000..62a4a7b9fd
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,68 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1988,6 +2046,7 @@ index 0000000000..c936e2ba9b
 +    kMsgDismissDialogs = four_cc('l', 'b', 'D', 'X'), // "tab" u64, "dialog" u64
 +    kMsgConfirmQuit = four_cc('l', 'b', 'C', 'Q'),    // "reason" string; downloads would be lost
 +    kMsgShowFilePicker = four_cc('l', 'b', 'D', 'F'), // "tab" u64, "picker" u64, "multiple" bool; accept as "ext"/"mime" strings, "cat" int32s
++    kMsgShowSelectDropdown = four_cc('l', 'b', 'S', 'd'), // "tab" u64, "x"/"y"/"min_width"/"count" int32, repeated "kind"/"label"/"opt_id"/"selected"/"disabled"
 +
 +    // BrowserWindow-internal (controls, shortcuts, dialog replies)
 +    kMsgBack = four_cc('l', 'b', 'B', 'k'),
@@ -2602,10 +2661,10 @@ index 0000000..c5a21e5
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000000..450c042cca
+index 0000000000..740edc8fe1
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,367 @@
+@@ -0,0 +1,429 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2718,6 +2777,13 @@ index 0000000000..450c042cca
 +    // hang every file input; a cancel still answers, with an empty selection.
 +    m_view->on_request_file_picker = [this](Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple) {
 +        request_file_picker(accepted_file_types, allow_multiple);
++    };
++
++    // Native <select> dropdown. The menu itself is a BPopUpMenu built and run on the window thread (nothing here
++    // may touch a BView); the chosen option id, or none, returns through select_dropdown_closed(). The engine
++    // holds the control open until exactly one of those arrives.
++    m_view->on_request_select_dropdown = [this](Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items) {
++        request_select_dropdown(content_position, minimum_width, move(items));
 +    };
 +}
 +
@@ -2972,13 +3038,68 @@ index 0000000000..450c042cca
 +    send(dismiss);
 +}
 +
++// Flatten the engine's Vector<SelectItem> (options, option groups, separators) into parallel BMessage fields the
++// window thread can turn into BMenuItems without seeing a single LibWeb type, then hand it over. content_position
++// arrives in device pixels, which this UI maps 1:1 onto PageView coordinates (PageView::enqueue_mouse_event feeds
++// BView points straight to the engine as device pixels), so the window can convert it with ConvertToScreen().
++void Tab::request_select_dropdown(Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items)
++{
++    BMessage request(kMsgShowSelectDropdown);
++    request.AddInt32("x", content_position.x());
++    request.AddInt32("y", content_position.y());
++    request.AddInt32("min_width", minimum_width);
++
++    // kind: 0 option, 1 grouped option (indented), 2 group heading (disabled), 3 separator.
++    auto add_option = [&request](Web::HTML::SelectItemOption const& option, bool grouped) {
++        request.AddInt32("kind", grouped ? 1 : 0);
++        request.AddString("label", option.label.to_byte_string().characters());
++        request.AddInt32("opt_id", static_cast<int32>(option.id));
++        request.AddBool("selected", option.selected);
++        request.AddBool("disabled", option.disabled);
++    };
++
++    int32 count = 0;
++    for (auto const& item : items) {
++        if (item.has<Web::HTML::SelectItemOptionGroup>()) {
++            auto const& group = item.get<Web::HTML::SelectItemOptionGroup>();
++            request.AddInt32("kind", 2);
++            request.AddString("label", group.label.to_byte_string().characters());
++            request.AddInt32("opt_id", -1);
++            request.AddBool("selected", false);
++            request.AddBool("disabled", true);
++            ++count;
++            for (auto const& option : group.items) {
++                add_option(option, true);
++                ++count;
++            }
++        } else if (item.has<Web::HTML::SelectItemOption>()) {
++            add_option(item.get<Web::HTML::SelectItemOption>(), false);
++            ++count;
++        } else {
++            request.AddInt32("kind", 3);
++            request.AddString("label", "");
++            request.AddInt32("opt_id", -1);
++            request.AddBool("selected", false);
++            request.AddBool("disabled", true);
++            ++count;
++        }
++    }
++    request.AddInt32("count", count);
++    send(request);
++}
++
++void Tab::select_dropdown_closed(Optional<u32> selected_id)
++{
++    m_view->select_dropdown_closed(selected_id);
++}
++
 +}
 diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
 new file mode 100644
-index 0000000000..c79ea126e4
+index 0000000000..d00987fbd1
 --- /dev/null
 +++ b/UI/Haiku/Tab.h
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,96 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -3028,6 +3149,8 @@ index 0000000000..c79ea126e4
 +    void alert_closed(u64 dialog_id);
 +    void confirm_closed(u64 dialog_id, bool accepted);
 +    void prompt_closed(u64 dialog_id, Optional<String> text);
++    // Reply from the window's native <select> dropdown; {} means the menu closed without a choice.
++    void select_dropdown_closed(Optional<u32> selected_id);
 +
 +    // The window's BFilePanel answering <input type=file>, with the chosen paths (empty if the user cancelled).
 +    void file_picker_closed(u64 picker_id, Vector<ByteString> paths);
@@ -3054,6 +3177,7 @@ index 0000000000..c79ea126e4
 +    void resolve_pending_dialog(bool accepted);
 +    void request_file_picker(Web::HTML::FileFilter const&, Web::HTML::AllowMultipleFiles);
 +    void resolve_pending_file_picker();
++    void request_select_dropdown(Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items);
 +
 +    WindowModel& m_model;
 +    u64 m_id { 0 };
