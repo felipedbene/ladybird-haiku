@@ -52,12 +52,22 @@ deliberately no second copy of the UI patch in `patches/` — it is referenced
 where it lives, the way `-DDEBEOS_ANGLE_SHIM_DIR` already points at
 `../angle-shim`.
 
-Still not done: **no rendered PNG from this tree yet.** The stack is reconciled
-and `bin/Ladybird` is a target the recipe now builds and asserts, but that has
-been verified only as patch coherence (`git apply` of both patches in order) —
-not by a build, and not by a render. The renders that exist
-(`../native-ui-hackernews.png` and friends) came from the ports
-stack under #618, not from this recipe.
+**This recipe has now built end to end.** `run-wall-build.sh all` took a fresh
+`builder-canonical` Graviton box (c8g.8xlarge, 32 cores, 200 GiB) from bare to
+all thirteen phases green in about 55 minutes, `ninja` finishing 2991/2991 with
+no errors, and the resulting tree packaged and published as `ladybird` revision
+5. Three gaps had to be closed to get there, all fixed in the scripts:
+
+| Gap | Effect | Fix |
+|---|---|---|
+| `ladybird-622.patch` was never applied | the recipe reproduced revision 3's stack, so a build stamped "revision 5" would have silently omitted the #622 damage refinement | `phase_lbpatch` applies it after the UI patch |
+| `headless-shot` was never wired in or built | `build-package.sh` refuses a pool without it, so the packager stopped after the whole build | `phase_lbpatch` attaches it under `UI/`, `phase_build` builds and asserts it |
+| `patchelf`, `icu78`, `ffmpeg7` undeclared | the packager stopped twice more: no `patchelf`, then UNRESOLVED ICU and swresample SONAMEs in `derive-requires` | `phase_deps` installs and asserts all three |
+
+Still not done from this tree: **no rendered PNG.** The build and the package
+are proven; a render is not. The renders that exist
+(`../native-ui-hackernews.png` and friends) came from the ports stack under
+#618, not from this recipe.
 
 Fonts are a hard runtime dependency, not a nicety: `FontPlugin`'s constructor
 `VERIFY`s that a fixed-width font resolved
