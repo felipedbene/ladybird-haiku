@@ -713,10 +713,10 @@ index 0000000..ffc942c
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000..46c6f6c
+index 00000000000..85887bf5fcb
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,413 @@
+@@ -0,0 +1,495 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -737,7 +737,10 @@ index 0000000..46c6f6c
 +#include <CardLayout.h>
 +#include <GroupView.h>
 +#include <LayoutBuilder.h>
++#include <Menu.h>
++#include <MenuItem.h>
 +#include <MessageFilter.h>
++#include <PopUpMenu.h>
 +#include <String.h>
 +#include <TextControl.h>
 +#include <TextView.h>
@@ -952,6 +955,82 @@ index 0000000..46c6f6c
 +    m_reload_button->SetLabel(state.loading ? "Stop" : "Reload");
 +}
 +
++void BrowserWindow::show_context_menu(BMessage const& message)
++{
++    uint64 tab_id = 0;
++    if (message.FindUInt64("tab", &tab_id) != B_OK)
++        return;
++    auto it = m_tabs.find(tab_id);
++    if (it == m_tabs.end())
++        return;
++
++    auto kind = static_cast<ContextMenuKind>(message.GetInt32("kind", 0));
++    BMessage menu_message;
++    if (message.FindMessage("menu", &menu_message) != B_OK)
++        return;
++
++    auto* popup = new BPopUpMenu("context menu", false, false);
++    populate_context_menu(popup, menu_message);
++    if (popup->CountItems() == 0) {
++        delete popup;
++        return;
++    }
++
++    // The engine hands over a widget-space click position (device pixels, ratio 1 on Haiku); convert it to screen
++    // coordinates through the requesting tab's view.
++    BPoint where = it->value.page_view->ConvertToScreen(BPoint(message.GetInt32("x", 0), message.GetInt32("y", 0)));
++    BMenuItem* chosen = popup->Go(where, false, true, false);
++    if (chosen != nullptr) {
++        if (auto const* chosen_message = chosen->Message(); chosen_message != nullptr) {
++            auto index = chosen_message->GetInt32("index", -1);
++            if (index >= 0)
++                post_to_tab(tab_id, [kind, index](Tab& tab) { tab.activate_context_menu_action(kind, index); });
++        }
++    }
++    delete popup;
++}
++
++// Builds a native menu level from the serialized tree (Tab::serialize_menu_level). Leading, trailing and repeated
++// separators are dropped so hiding the engine's invisible actions cannot leave a stray divider.
++void BrowserWindow::populate_context_menu(BMenu* menu, BMessage const& level)
++{
++    bool separator_pending = false;
++    BMessage item;
++    for (int32 i = 0; level.FindMessage("item", i, &item) == B_OK; ++i) {
++        auto item_kind = item.GetInt32("kind", 0);
++        if (item_kind == 2) {
++            separator_pending = menu->CountItems() > 0;
++            continue;
++        }
++        if (item_kind == 1) {
++            auto* submenu = new BMenu(item.GetString("title", ""));
++            populate_context_menu(submenu, item);
++            if (submenu->CountItems() == 0) {
++                delete submenu;
++                continue;
++            }
++            if (separator_pending) {
++                menu->AddSeparatorItem();
++                separator_pending = false;
++            }
++            menu->AddItem(submenu);
++            continue;
++        }
++        auto* action_message = new BMessage(kMsgContextMenuAction);
++        action_message->AddInt32("index", item.GetInt32("index", -1));
++        auto* menu_item = new BMenuItem(item.GetString("label", ""), action_message);
++        menu_item->SetEnabled(item.GetBool("enabled", true));
++        if (item.GetBool("checkable", false))
++            menu_item->SetMarked(item.GetBool("checked", false));
++        if (separator_pending) {
++            menu->AddSeparatorItem();
++            separator_pending = false;
++        }
++        menu->AddItem(menu_item);
++    }
++}
++
++
 +void BrowserWindow::MessageReceived(BMessage* message)
 +{
 +    uint64 tab_id = 0;
@@ -1026,6 +1105,9 @@ index 0000000..46c6f6c
 +        return;
 +    case kMsgConfirmQuit:
 +        show_quit_confirmation(BMessenger(this), message->GetString("reason", ""));
++        return;
++    case kMsgShowContextMenu:
++        show_context_menu(*message);
 +        return;
 +
 +    // ---- Dialog replies ----
@@ -1132,10 +1214,10 @@ index 0000000..46c6f6c
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000..14f972f
+index 00000000000..f5801475281
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,82 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1148,12 +1230,15 @@ index 0000000..14f972f
 +#include <AK/Function.h>
 +#include <AK/HashMap.h>
 +
++#include <UI/Haiku/Messages.h>
++
 +#include <Messenger.h>
 +#include <String.h>
 +#include <Window.h>
 +
 +class BButton;
 +class BCardLayout;
++class BMenu;
 +class BTextControl;
 +
 +namespace Ladybird {
@@ -1194,6 +1279,8 @@ index 0000000..14f972f
 +    void activate_tab(u64 tab_id, bool activate_window);
 +    void apply_current_tab_state();
 +    void set_location_text(ByteString const&);
++    void show_context_menu(BMessage const&);
++    void populate_context_menu(BMenu*, BMessage const& level);
 +
 +    u64 m_model_id { 0 };
 +    Optional<u64> m_current_tab_id;
@@ -1763,10 +1850,10 @@ index 0000000..0da057d
 
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 0000000..32c0aad
+index 00000000000..c7664f70774
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,76 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1790,6 +1877,16 @@ index 0000000..32c0aad
 +        | static_cast<uint32>(static_cast<unsigned char>(d));
 +}
 +
++// Which of the engine's prebuilt context menus a kMsgShowContextMenu describes. Kept in step with
++// Tab::context_menu_for() and ViewImplementation's five context-menu accessors.
++enum class ContextMenuKind : uint32 {
++    Page,
++    Link,
++    SelectedTextLink,
++    Image,
++    Media,
++};
++
 +// BMessage codes exchanged between the Core thread and BLooper threads.
 +// Core -> window messages carry plain data only (ids, strings, flags); window -> Core
 +// requests never travel as BMessages, they are closures handed to Application::post_to_core().
@@ -1808,6 +1905,7 @@ index 0000000..32c0aad
 +    kMsgShowPrompt = four_cc('l', 'b', 'D', 'P'),     // same, plus "default" string
 +    kMsgDismissDialogs = four_cc('l', 'b', 'D', 'X'), // "tab" u64, "dialog" u64
 +    kMsgConfirmQuit = four_cc('l', 'b', 'C', 'Q'),    // "reason" string; downloads would be lost
++    kMsgShowContextMenu = four_cc('l', 'b', 'X', 'M'), // "tab" u64, "kind" int32, "x"/"y" int32, "menu" message
 +
 +    // BrowserWindow-internal (controls, shortcuts, dialog replies)
 +    kMsgBack = four_cc('l', 'b', 'B', 'k'),
@@ -1823,6 +1921,7 @@ index 0000000..32c0aad
 +    kMsgConfirmClosed = four_cc('l', 'b', 'C', 'c'),  // "tab" u64, "dialog" u64, "which" int32 (BAlert button index)
 +    kMsgPromptClosed = four_cc('l', 'b', 'P', 'c'),   // "tab" u64, "dialog" u64, "accepted" bool, "text" string
 +    kMsgQuitConfirmed = four_cc('l', 'b', 'Q', 'c'),  // "which" int32
++    kMsgContextMenuAction = four_cc('l', 'b', 'x', 'm'), // BPopUpMenu item message; "index" int32
 +
 +    // Core -> PageView (through PresentSurface's messenger)
 +    kMsgFrameReady = four_cc('l', 'b', 'F', 'r'),
@@ -2420,10 +2519,10 @@ index 0000000..c5a21e5
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000..ce95862
+index 00000000000..24baa3f42fe
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,307 @@
+@@ -0,0 +1,421 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2528,6 +2627,120 @@ index 0000000..ce95862
 +    // WebDriver's Accept/Dismiss Alert resolve the dialog here, on Core; the window only closes its panel.
 +    m_view->on_request_accept_dialog = [this] { resolve_pending_dialog(true); };
 +    m_view->on_request_dismiss_dialog = [this] { resolve_pending_dialog(false); };
++
++    // Render the engine's prebuilt context menus natively (issue #12).
++    install_context_menu(ContextMenuKind::Page);
++    install_context_menu(ContextMenuKind::Link);
++    install_context_menu(ContextMenuKind::SelectedTextLink);
++    install_context_menu(ContextMenuKind::Image);
++    install_context_menu(ContextMenuKind::Media);
++}
++
++WebView::Menu& Tab::context_menu_for(ContextMenuKind kind)
++{
++    switch (kind) {
++    case ContextMenuKind::Page:
++        return m_view->page_context_menu();
++    case ContextMenuKind::Link:
++        return m_view->link_context_menu();
++    case ContextMenuKind::SelectedTextLink:
++        return m_view->selected_text_link_context_menu();
++    case ContextMenuKind::Image:
++        return m_view->image_context_menu();
++    case ContextMenuKind::Media:
++        return m_view->media_context_menu();
++    }
++    return m_view->page_context_menu();
++}
++
++// The engine owns the five context menus and their actions (LibWebView/ViewImplementation.cpp): on a secondary
++// click it fills in the hovered link/image URL, bitmap and action state, then calls Menu::on_activation with the
++// widget-space click position -- but only `if (on_activation)`. Setting on_activation is the whole fix (issue #12):
++// without it the secondary click reached only JS and no native menu appeared. Menus are a window-thread (BView)
++// concern and the actions are Core-thread state, so the tree is serialized into a BMessage here and the window pops
++// up a BPopUpMenu; a selection posts back to activate the matching Action on this (Core) thread.
++void Tab::install_context_menu(ContextMenuKind kind)
++{
++    context_menu_for(kind).on_activation = [this, kind](Gfx::IntPoint widget_position) {
++        request_context_menu(kind, widget_position);
++    };
++}
++
++// Pre-order walk of the menu tree. Every Action advances the counter whether visible or not, so the index the
++// window sends back resolves to the same Action in activate_menu_level; only visible actions and non-empty submenus
++// are emitted for display.
++void Tab::serialize_menu_level(WebView::Menu& menu, BMessage& out, i32& counter)
++{
++    for (auto& item : menu.items()) {
++        item.visit(
++            [&](NonnullRefPtr<WebView::Action>& action) {
++                auto index = counter++;
++                if (!action->visible())
++                    return;
++                BMessage entry;
++                entry.AddInt32("kind", 0);
++                entry.AddInt32("index", index);
++                entry.AddString("label", ByteString { action->text() }.characters());
++                entry.AddBool("enabled", action->enabled());
++                if (action->is_checkable()) {
++                    entry.AddBool("checkable", true);
++                    entry.AddBool("checked", action->checked());
++                }
++                out.AddMessage("item", &entry);
++            },
++            [&](NonnullRefPtr<WebView::Menu>& submenu) {
++                BMessage entry;
++                entry.AddInt32("kind", 1);
++                entry.AddString("title", ByteString { submenu->title() }.characters());
++                serialize_menu_level(*submenu, entry, counter);
++                if (submenu->visible())
++                    out.AddMessage("item", &entry);
++            },
++            [&](WebView::Separator) {
++                BMessage entry;
++                entry.AddInt32("kind", 2);
++                out.AddMessage("item", &entry);
++            });
++    }
++}
++
++void Tab::request_context_menu(ContextMenuKind kind, Gfx::IntPoint widget_position)
++{
++    BMessage request(kMsgShowContextMenu);
++    request.AddInt32("kind", static_cast<int32>(kind));
++    request.AddInt32("x", widget_position.x());
++    request.AddInt32("y", widget_position.y());
++    BMessage menu;
++    i32 counter = 0;
++    serialize_menu_level(context_menu_for(kind), menu, counter);
++    request.AddMessage("menu", &menu);
++    send(request);
++}
++
++bool Tab::activate_menu_level(WebView::Menu& menu, i32 target, i32& counter)
++{
++    for (auto& item : menu.items()) {
++        auto done = item.visit(
++            [&](NonnullRefPtr<WebView::Action>& action) {
++                if (counter++ != target)
++                    return false;
++                action->activate();
++                return true;
++            },
++            [&](NonnullRefPtr<WebView::Menu>& submenu) {
++                return activate_menu_level(*submenu, target, counter);
++            },
++            [&](WebView::Separator) { return false; });
++        if (done)
++            return true;
++    }
++    return false;
++}
++
++void Tab::activate_context_menu_action(ContextMenuKind kind, i32 index)
++{
++    i32 counter = 0;
++    activate_menu_level(context_menu_for(kind), index, counter);
 +}
 +
 +static ByteString clean_tab_label(ByteString const& raw)
@@ -2733,10 +2946,10 @@ index 0000000..ce95862
 +}
 diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
 new file mode 100644
-index 0000000..d99aac7
+index 00000000000..227cb5812b6
 --- /dev/null
 +++ b/UI/Haiku/Tab.h
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,90 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2750,6 +2963,10 @@ index 0000000..d99aac7
 +#include <AK/String.h>
 +#include <LibWebView/Forward.h>
 +#include <UI/Haiku/WebViewBridge.h>
++#include <UI/Haiku/Messages.h>
++
++#include <LibGfx/Point.h>
++#include <LibWebView/Menu.h>
 +
 +class BMessage;
 +
@@ -2784,6 +3001,9 @@ index 0000000..d99aac7
 +    // Title, URL, back/forward and loading state, sent when the tab becomes the window's current tab.
 +    void publish_chrome_state();
 +
++    // Activate the index-th action (pre-order) of one of the engine's context menus, from a BPopUpMenu selection.
++    void activate_context_menu_action(ContextMenuKind, i32 index);
++
 +private:
 +    enum class DialogType : u8 {
 +        None,
@@ -2793,6 +3013,11 @@ index 0000000..d99aac7
 +    };
 +
 +    void install_view_callbacks();
++    void install_context_menu(ContextMenuKind);
++    WebView::Menu& context_menu_for(ContextMenuKind);
++    void request_context_menu(ContextMenuKind, Gfx::IntPoint widget_position);
++    void serialize_menu_level(WebView::Menu&, BMessage&, i32& counter);
++    static bool activate_menu_level(WebView::Menu&, i32 target, i32& counter);
 +    void send(BMessage&);
 +    void publish_title();
 +    ByteString display_title();
