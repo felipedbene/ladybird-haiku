@@ -123,10 +123,10 @@ index 605ee37..82ea00d 100644
  endif()
 diff --git a/UI/Haiku/Application.cpp b/UI/Haiku/Application.cpp
 new file mode 100644
-index 0000000..07977c8
+index 0000000000..204e832714
 --- /dev/null
 +++ b/UI/Haiku/Application.cpp
-@@ -0,0 +1,468 @@
+@@ -0,0 +1,485 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -142,6 +142,7 @@ index 0000000..07977c8
 +#include <UI/Haiku/Messages.h>
 +#include <UI/Haiku/Tab.h>
 +#include <UI/Haiku/WebViewBridge.h>
++#include <UI/Haiku/GeolocationProviderHaiku.h>
 +#include <UI/Haiku/WindowModel.h>
 +
 +#include <Alert.h>
@@ -171,6 +172,22 @@ index 0000000..07977c8
 +    // The registrar hands our own argv back (B_ARGV_RECEIVED). Core::ArgsParser already consumed it in
 +    // WebView::Application::initialize(), and a second launch is routed by BrowserProcess, not by the roster.
 +    virtual void ArgvReceived(int32, char**) override { }
++
++    // The geolocation permission BAlert (GeolocationProviderHaiku) replies here. The answer is handed to the
++    // Core thread, where the provider owns the pending request and invokes the page's success/error callback.
++    virtual void MessageReceived(BMessage* message) override
++    {
++        if (message->what == kMsgGeolocationClosed) {
++            auto id = message->GetUInt64("dialog", 0);
++            auto allowed = message->GetInt32("which", 0) == 1;
++            Application::post_to_core([id, allowed] {
++                if (GeolocationProviderHaiku::s_instance != nullptr)
++                    GeolocationProviderHaiku::s_instance->resolve(id, allowed);
++            });
++            return;
++        }
++        BApplication::MessageReceived(message);
++    }
 +
 +    // Tracker "Open with Ladybird", or a file dropped on the Deskbar entry.
 +    virtual void RefsReceived(BMessage* message) override
@@ -1523,10 +1540,10 @@ index 0000000000..1f43a3d363
 +}
 diff --git a/UI/Haiku/CMakeLists.txt b/UI/Haiku/CMakeLists.txt
 new file mode 100644
-index 0000000000..8300125849
+index 0000000000..d595e8562a
 --- /dev/null
 +++ b/UI/Haiku/CMakeLists.txt
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,50 @@
 +# Native Haiku (DeBeOS) chrome for Ladybird.
 +#
 +# Threading model, which every file here follows (see Application.h):
@@ -1539,6 +1556,7 @@ index 0000000000..8300125849
 +    Application.cpp
 +    BrowserWindow.cpp
 +    Dialogs.cpp
++    GeolocationProviderHaiku.cpp
 +    KeyMapping.cpp
 +    PageView.cpp
 +    Tab.cpp
@@ -1578,10 +1596,10 @@ index 0000000000..8300125849
 +)
 diff --git a/UI/Haiku/Dialogs.cpp b/UI/Haiku/Dialogs.cpp
 new file mode 100644
-index 0000000000..1a8d755012
+index 0000000000..3b65d4bcc6
 --- /dev/null
 +++ b/UI/Haiku/Dialogs.cpp
-@@ -0,0 +1,347 @@
+@@ -0,0 +1,363 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1634,6 +1652,22 @@ index 0000000000..1a8d755012
 +    auto* alert = new BAlert(title_for(origin).String(), message, "Cancel", "OK", nullptr, B_WIDTH_AS_USUAL, B_IDEA_ALERT);
 +    alert->SetShortcut(0, B_ESCAPE);
 +    BMessage reply(kMsgConfirmClosed); // BAlert adds "which": 0 = Cancel, 1 = OK
++    reply.AddUInt64("tab", tab_id);
++    reply.AddUInt64("dialog", dialog_id);
++    BMessenger panel(alert);
++    alert->Go(new BInvoker(new BMessage(reply), target));
++    return panel;
++}
++
++// A site's request to use the Geolocation API. Allow/Deny, default Deny so an ignored prompt never leaks a
++// position. Asynchronous like the other panels: it replies kMsgGeolocationClosed (BAlert adds "which": 0 = Deny,
++// 1 = Allow) and deletes itself. Returns a messenger to the panel so an abandoned request can take it down.
++BMessenger show_geolocation(BMessenger target, u64 tab_id, u64 dialog_id, char const* origin, char const* message)
++{
++    (void)origin;
++    auto* alert = new BAlert("Location Request", message, "Deny", "Allow", nullptr, B_WIDTH_AS_USUAL, B_IDEA_ALERT);
++    alert->SetShortcut(0, B_ESCAPE); // Escape dismisses to Deny
++    BMessage reply(kMsgGeolocationClosed);
 +    reply.AddUInt64("tab", tab_id);
 +    reply.AddUInt64("dialog", dialog_id);
 +    BMessenger panel(alert);
@@ -1931,10 +1965,10 @@ index 0000000000..1a8d755012
 +}
 diff --git a/UI/Haiku/Dialogs.h b/UI/Haiku/Dialogs.h
 new file mode 100644
-index 0000000000..47ab19cd70
+index 0000000000..37c91f19a4
 --- /dev/null
 +++ b/UI/Haiku/Dialogs.h
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,39 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1959,6 +1993,7 @@ index 0000000000..47ab19cd70
 +// ever blocks a looper waiting for the user. Each returns a messenger to the panel so it can be taken down early.
 +BMessenger show_alert(BMessenger target, u64 tab_id, u64 dialog_id, char const* origin, char const* message);
 +BMessenger show_confirm(BMessenger target, u64 tab_id, u64 dialog_id, char const* origin, char const* message);
++BMessenger show_geolocation(BMessenger target, u64 tab_id, u64 dialog_id, char const* origin, char const* message);
 +BMessenger show_prompt(BMessenger target, u64 tab_id, u64 dialog_id, char const* origin, char const* message, char const* default_text);
 +BMessenger show_color_picker(BMessenger target, u64 tab_id, u64 picker_id, uint8 r, uint8 g, uint8 b);
 +void show_quit_confirmation(BMessenger target, char const* reason);
@@ -2286,10 +2321,10 @@ index 0000000..0da057d
 
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 0000000000..6d79dad758
+index 0000000000..112343c2a6
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,87 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2362,6 +2397,7 @@ index 0000000000..6d79dad758
 +    kMsgAlertClosed = four_cc('l', 'b', 'A', 'c'),    // "tab" u64, "dialog" u64
 +    kMsgConfirmClosed = four_cc('l', 'b', 'C', 'c'),  // "tab" u64, "dialog" u64, "which" int32 (BAlert button index)
 +    kMsgPromptClosed = four_cc('l', 'b', 'P', 'c'),   // "tab" u64, "dialog" u64, "accepted" bool, "text" string
++    kMsgGeolocationClosed = four_cc('l', 'b', 'G', 'c'), // "tab" u64, "dialog" u64, "which" int32 (0 Deny, 1 Allow)
 +    kMsgQuitConfirmed = four_cc('l', 'b', 'Q', 'c'),  // "which" int32
 +    kMsgFilePicked = four_cc('l', 'b', 'F', 'p'),     // BFilePanel reply to [W]: "refs" entry_refs on OK (B_CANCEL on cancel)
 +    kMsgDismissFilePicker = four_cc('l', 'b', 'D', 'f'), // "tab" u64, "picker" u64: Core resolved the picker (tab closing)
@@ -4648,10 +4684,10 @@ index 0000000..ffb8521
 +}
 diff --git a/UI/Haiku/main.cpp b/UI/Haiku/main.cpp
 new file mode 100644
-index 0000000..8263c4f
+index 0000000000..c027d3d085
 --- /dev/null
 +++ b/UI/Haiku/main.cpp
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,148 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -4672,6 +4708,7 @@ index 0000000..8263c4f
 +#include <UI/Haiku/Application.h>
 +#include <UI/Haiku/Tab.h>
 +#include <UI/Haiku/WebViewBridge.h>
++#include <UI/Haiku/GeolocationProviderHaiku.h>
 +#include <UI/Haiku/WindowModel.h>
 +
 +#include <sys/wait.h>
@@ -4729,6 +4766,11 @@ index 0000000..8263c4f
 +{
 +    AK::set_rich_debug_enabled(true);
 +
++    // Haiku has no system location service. Register a provider that reports available and gathers consent
++    // through a native allow/deny prompt; geolocation is then enabled below so the engine routes requests to it
++    // instead of answering every one with an emulated denial.
++    Ladybird::install_haiku_geolocation_provider();
++
 +    if (auto result = WebView::CrashReportStore::the().initialize_browser_crash_handler(); result.is_error())
 +        warnln("Could not prepare Browser crash reporting: {}", result.error());
 +
@@ -4774,6 +4816,8 @@ index 0000000..8263c4f
 +
 +    // browser_options.urls is never empty: about:newtab by default, about:welcome prepended on first run
 +    // (LibWebView/URL.cpp:292-293, Application.cpp:665-670).
++    WebView::Application::settings().set_geolocation_enabled(true);
++
 +    app->new_window(browser_options.urls);
 +
 +    // Earlier crash reports stay in the CrashReportStore. Qt presents them in a widget overlay on the first tab
@@ -4791,4 +4835,189 @@ index 0000000..8263c4f
 +    app = nullptr;
 +    reap_helpers(helper_pids);
 +    return result;
++}
+diff --git a/UI/Haiku/GeolocationProviderHaiku.cpp b/UI/Haiku/GeolocationProviderHaiku.cpp
+new file mode 100644
+index 0000000000..b0bcbad05e
+--- /dev/null
++++ b/UI/Haiku/GeolocationProviderHaiku.cpp
+@@ -0,0 +1,112 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/Application.h>
++#include <UI/Haiku/Dialogs.h>
++#include <UI/Haiku/GeolocationProviderHaiku.h>
++
++#include <Application.h>
++
++namespace Ladybird {
++
++GeolocationProviderHaiku* GeolocationProviderHaiku::s_instance = nullptr;
++
++ErrorOr<NonnullOwnPtr<GeolocationProviderHaiku>> GeolocationProviderHaiku::create()
++{
++    return adopt_own(*new GeolocationProviderHaiku);
++}
++
++GeolocationProviderHaiku::GeolocationProviderHaiku()
++{
++    s_instance = this;
++}
++
++GeolocationProviderHaiku::~GeolocationProviderHaiku()
++{
++    if (s_instance == this)
++        s_instance = nullptr;
++}
++
++// Put an allow/deny prompt on screen and remember the request until the user answers. The BAlert replies to the
++// BApplication (be_app), which routes the answer back here on the Core thread via resolve().
++u64 GeolocationProviderHaiku::begin_prompt(SuccessCallback on_success, ErrorCallback on_error)
++{
++    VERIFY(Application::is_core_thread());
++    auto id = m_next_id++;
++    auto panel = show_geolocation(BMessenger(be_app), 0, id, "", "A site wants to use your location.");
++    m_requests.set(id, Request { move(on_success), move(on_error), panel });
++    return id;
++}
++
++ErrorOr<GeolocationProviderHaiku::RequestId, Core::GeolocationError> GeolocationProviderHaiku::request_current_position(SuccessCallback on_success, ErrorCallback on_error)
++{
++    return begin_prompt(move(on_success), move(on_error));
++}
++
++ErrorOr<GeolocationProviderHaiku::WatchId, Core::GeolocationError> GeolocationProviderHaiku::start_watching_position(SuccessCallback on_success, ErrorCallback on_error)
++{
++    // Haiku serves no position updates, so a watch resolves once from the prompt and then holds; stop_watching_position
++    // takes any still-open prompt down.
++    return begin_prompt(move(on_success), move(on_error));
++}
++
++void GeolocationProviderHaiku::cancel_current_position_request(RequestId id)
++{
++    dismiss(id);
++}
++
++void GeolocationProviderHaiku::stop_watching_position(WatchId id)
++{
++    dismiss(id);
++}
++
++// The page withdrew the request: forget it and take any open prompt down. No callback is invoked -- nothing is waiting.
++void GeolocationProviderHaiku::dismiss(u64 id)
++{
++    VERIFY(Application::is_core_thread());
++    auto request = m_requests.take(id);
++    if (!request.has_value())
++        return;
++    if (request->panel.IsValid())
++        request->panel.SendMessage(B_QUIT_REQUESTED);
++}
++
++void GeolocationProviderHaiku::resolve(u64 id, bool allowed)
++{
++    VERIFY(Application::is_core_thread());
++    auto request = m_requests.take(id);
++    if (!request.has_value())
++        return;
++
++    if (!allowed) {
++        request->on_error(Core::GeolocationError { Core::GeolocationError::Type::PermissionDenied, "The user denied permission to use your location"_string });
++        return;
++    }
++
++    // Permission granted. Haiku has no location sensor, and the engine's native-provider success path discards the
++    // coordinates a provider returns (LibWeb Geolocation.cpp acquire_position_from_page, upstream FIXME), so there is
++    // no real position to deliver -- report it cleanly rather than inventing one.
++    request->on_error(Core::GeolocationError { Core::GeolocationError::Type::PositionUnavailable, "No location source is available on this system"_string });
++}
++
++static ErrorOr<NonnullOwnPtr<Core::GeolocationProvider>> create_geolocation_provider_haiku()
++{
++    return GeolocationProviderHaiku::create();
++}
++
++static bool is_haiku_geolocation_available()
++{
++    // There is no sensor, but the native consent prompt makes geolocation usable, so the feature is offered rather than
++    // hidden. Without this, WebView::Settings forces geolocation off and every request is denied unseen.
++    return true;
++}
++
++void install_haiku_geolocation_provider()
++{
++    Core::GeolocationProvider::set_provider_functions(create_geolocation_provider_haiku, is_haiku_geolocation_available);
++}
++
++}
+diff --git a/UI/Haiku/GeolocationProviderHaiku.h b/UI/Haiku/GeolocationProviderHaiku.h
+new file mode 100644
+index 0000000000..f75875c77a
+--- /dev/null
++++ b/UI/Haiku/GeolocationProviderHaiku.h
+@@ -0,0 +1,61 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/HashMap.h>
++#include <AK/NonnullOwnPtr.h>
++#include <LibCore/GeolocationProvider.h>
++
++#include <Messenger.h>
++
++namespace Ladybird {
++
++// Geolocation for the native Haiku chrome. Haiku has no system location service, so this provider does not read a
++// sensor: it reports itself available (so WebView::Settings can enable geolocation at all -- Settings gates the
++// feature on Core::GeolocationProvider::is_available()), gathers the user's consent through a native allow/deny
++// BAlert, and then answers POSITION_UNAVAILABLE on allow (there is no location source) or PERMISSION_DENIED on deny.
++// Mirrors the per-UI provider pattern of UI/Qt/GeolocationProviderQt.
++//
++// Threading: request/cancel run on the Core thread (WebView::Application calls the provider there). The BAlert is
++// asynchronous and replies to the BApplication, which hands the answer back to the Core thread through
++// Application::post_to_core before resolve() invokes the stored callbacks.
++class GeolocationProviderHaiku final : public Core::GeolocationProvider {
++public:
++    AK_ALLOC_WITH_KMALLOC;
++
++    static ErrorOr<NonnullOwnPtr<GeolocationProviderHaiku>> create();
++    GeolocationProviderHaiku();
++    virtual ~GeolocationProviderHaiku() override;
++
++    virtual ErrorOr<RequestId, Core::GeolocationError> request_current_position(SuccessCallback, ErrorCallback) override;
++    virtual void cancel_current_position_request(RequestId) override;
++    virtual ErrorOr<WatchId, Core::GeolocationError> start_watching_position(SuccessCallback, ErrorCallback) override;
++    virtual void stop_watching_position(WatchId) override;
++
++    // The BApplication posts the prompt's answer here through Application::post_to_core, so it runs on the Core thread.
++    void resolve(u64 id, bool allowed);
++
++    // Set to the live provider for the BApplication reply handler to reach; cleared on destruction.
++    static GeolocationProviderHaiku* s_instance;
++
++private:
++    struct Request {
++        SuccessCallback on_success;
++        ErrorCallback on_error;
++        BMessenger panel; // the open BAlert, so a cancel can take it down
++    };
++
++    u64 begin_prompt(SuccessCallback, ErrorCallback);
++    void dismiss(u64 id);
++
++    HashMap<u64, Request> m_requests;
++    u64 m_next_id { 1 };
++};
++
++void install_haiku_geolocation_provider();
++
 +}

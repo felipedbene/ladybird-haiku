@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Geolocation watch test</title>
+<style>
+  body { font: 28px/1.4 monospace; margin: 40px; background: #fff; color: #111; }
+  h1 { font-size: 34px; }
+  .box { border: 3px solid #333; padding: 20px; margin: 20px 0; min-height: 60px; }
+  .ok { color: #0a6b0a; } .err { color: #b00020; } .pending { color: #888; }
+</style>
+</head>
+<body>
+<h1>navigator.geolocation.watchPosition</h1>
+<div class="box" id="watch"><span class="pending">waiting until visible&hellip;</span></div>
+<div class="box" id="events">updates: 0</div>
+<script>
+  var el = document.getElementById('watch');
+  var ev = document.getElementById('events');
+  var n = 0;
+  var fired = false;
+  function request() {
+    if (fired) return;
+    fired = true;
+    el.innerHTML = '<span class="pending">watching&hellip;</span>';
+    var id = navigator.geolocation.watchPosition(
+      function (pos) {
+        n++;
+        ev.textContent = 'updates: ' + n;
+        el.innerHTML = '<span class="ok">WATCH SUCCESS</span> lat=' + pos.coords.latitude +
+          ' lon=' + pos.coords.longitude + ' acc=' + pos.coords.accuracy;
+        document.title = 'WATCH SUCCESS';
+      },
+      function (err) {
+        var names = {1: 'PERMISSION_DENIED', 2: 'POSITION_UNAVAILABLE', 3: 'TIMEOUT'};
+        el.innerHTML = '<span class="err">WATCH ERROR code=' + err.code + ' (' +
+          (names[err.code] || '?') + ')</span> msg=' + err.message;
+        document.title = 'WATCH ERROR ' + err.code;
+      },
+      { timeout: 120000 }
+    );
+    setTimeout(function () {
+      navigator.geolocation.clearWatch(id);
+      ev.textContent += ' | cleared watch id=' + id;
+    }, 30000);
+  }
+  if (document.visibilityState === 'visible') request();
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') request();
+  });
+</script>
+</body>
+</html>
