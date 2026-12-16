@@ -2423,13 +2423,14 @@ new file mode 100644
 index 0000000..ce95862
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,307 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
 + * SPDX-License-Identifier: BSD-2-Clause
 + */
 +
++#include <AK/StringBuilder.h>
 +#include <LibCore/EventLoop.h>
 +#include <LibWebView/Application.h>
 +#include <LibWebView/Menu.h>
@@ -2485,7 +2486,7 @@ index 0000000..ce95862
 +void Tab::install_view_callbacks()
 +{
 +    m_view->on_title_change = [this](Utf16String const&) { publish_title(); };
-+    m_view->on_url_change = [this](URL::URL const&) { publish_url(); };
++    m_view->on_url_change = [this](URL::URL const&) { publish_url(); publish_title(); };
 +    m_view->on_loading_state_change = [this](bool) { publish_loading_state(); };
 +    m_view->on_load_start = [this] { m_suppress_dialogs_until_navigation = false; };
 +    m_view->on_activate_tab = [this] { m_model.activate_tab(m_id); };
@@ -2529,10 +2530,54 @@ index 0000000..ce95862
 +    m_view->on_request_dismiss_dialog = [this] { resolve_pending_dialog(false); };
 +}
 +
++static ByteString clean_tab_label(ByteString const& raw)
++{
++    // Collapse every run of ASCII space and C0 control bytes to a single space and trim the
++    // ends, so a document title can never reach the tab strip as run-together or multi-line
++    // text. UTF-8 continuation bytes are all >= 0x80, so multi-byte characters are preserved.
++    StringBuilder builder;
++    bool pending_space = false;
++    for (auto byte : raw.bytes()) {
++        if (byte <= ' ') {
++            pending_space = !builder.is_empty();
++            continue;
++        }
++        if (pending_space) {
++            builder.append(' ');
++            pending_space = false;
++        }
++        builder.append(static_cast<char>(byte));
++    }
++    return builder.to_byte_string();
++}
++
++// The label the chrome actually shows for a tab. about: pages are chrome surfaces whose
++// engine-reported title is unreliable -- about:newtab is served as an about:srcdoc document
++// whose title runs the scheme together with body/error text (issue #6) -- so the chrome names
++// them itself. For real pages it uses the cleaned document title, falling back to a readable
++// URL rather than surfacing an empty or raw-garbage label.
++ByteString Tab::display_title()
++{
++    auto url = m_view->url().serialize_for_display();
++    if (url.starts_with("about:"sv)) {
++        if (url == "about:newtab"sv || url == "about:srcdoc"sv || url == "about:blank"sv)
++            return "New Tab";
++        if (url == "about:welcome"sv)
++            return "Welcome";
++        return url;
++    }
++
++    auto title = clean_tab_label(m_view->title().to_byte_string());
++    if (!title.is_empty())
++        return title;
++
++    return url;
++}
++
 +void Tab::publish_title()
 +{
 +    BMessage message(kMsgTabTitle);
-+    message.AddString("title", m_view->title().to_byte_string().characters());
++    message.AddString("title", display_title().characters());
 +    send(message);
 +}
 +
@@ -2691,7 +2736,7 @@ new file mode 100644
 index 0000000..d99aac7
 --- /dev/null
 +++ b/UI/Haiku/Tab.h
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,78 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2700,6 +2745,7 @@ index 0000000..d99aac7
 +
 +#pragma once
 +
++#include <AK/ByteString.h>
 +#include <AK/NonnullOwnPtr.h>
 +#include <AK/String.h>
 +#include <LibWebView/Forward.h>
@@ -2749,6 +2795,7 @@ index 0000000..d99aac7
 +    void install_view_callbacks();
 +    void send(BMessage&);
 +    void publish_title();
++    ByteString display_title();
 +    void publish_url();
 +    void publish_navigation_state();
 +    void publish_loading_state();
