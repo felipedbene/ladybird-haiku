@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 8fa606d..6d86536 100644
+index 8fa606df0aa..6d865363c19 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -132,7 +132,7 @@ if (NOT (ENABLE_FUZZERS OR ENABLE_COMPILER_EXPLORER_BUILD OR ANDROID OR IOS))
@@ -27,7 +27,7 @@ index 8fa606d..6d86536 100644
      endif()
  endif()
 diff --git a/Libraries/LibCore/LocalServer.cpp b/Libraries/LibCore/LocalServer.cpp
-index 34a9426..295ffba 100644
+index 34a9426c4d4..295ffba9aca 100644
 --- a/Libraries/LibCore/LocalServer.cpp
 +++ b/Libraries/LibCore/LocalServer.cpp
 @@ -73,7 +73,7 @@ bool LocalServer::listen(ByteString const& address)
@@ -54,7 +54,7 @@ index 34a9426..295ffba 100644
      rc = ::listen(m_fd, 5);
      if (rc < 0) {
 diff --git a/Libraries/LibWebView/Process.cpp b/Libraries/LibWebView/Process.cpp
-index eb211c2..fc12053 100644
+index eb211c2f8fe..fc12053ca8b 100644
 --- a/Libraries/LibWebView/Process.cpp
 +++ b/Libraries/LibWebView/Process.cpp
 @@ -341,7 +341,7 @@ ErrorOr<int> Process::create_ipc_socket(ByteString const& socket_path)
@@ -79,7 +79,7 @@ index eb211c2..fc12053 100644
  
      return socket_fd;
 diff --git a/Meta/CMake/cmake_options.cmake b/Meta/CMake/cmake_options.cmake
-index d290b5b..7ce8d7a 100644
+index d290b5b2d6e..7ce8d7a6d0f 100644
 --- a/Meta/CMake/cmake_options.cmake
 +++ b/Meta/CMake/cmake_options.cmake
 @@ -22,7 +22,24 @@ else()
@@ -109,7 +109,7 @@ index d290b5b..7ce8d7a 100644
  option(ENABLE_INSTALL_FREEDESKTOP_FILES "Enable installing .desktop and .service files" ${freedesktop_files_default})
  option(LADYBIRD_ENABLE_CPPTRACE "Enable use of cpptrace as the default library for stacktraces. If not available falls back to backtrace.h" ON)
 diff --git a/UI/CMakeLists.txt b/UI/CMakeLists.txt
-index 605ee37..82ea00d 100644
+index 605ee377848..82ea00dfbce 100644
 --- a/UI/CMakeLists.txt
 +++ b/UI/CMakeLists.txt
 @@ -49,6 +49,8 @@ endfunction()
@@ -123,7 +123,7 @@ index 605ee37..82ea00d 100644
  endif()
 diff --git a/UI/Haiku/Application.cpp b/UI/Haiku/Application.cpp
 new file mode 100644
-index 0000000..07977c8
+index 00000000000..07977c8ffec
 --- /dev/null
 +++ b/UI/Haiku/Application.cpp
 @@ -0,0 +1,468 @@
@@ -597,7 +597,7 @@ index 0000000..07977c8
 +}
 diff --git a/UI/Haiku/Application.h b/UI/Haiku/Application.h
 new file mode 100644
-index 0000000..ffc942c
+index 00000000000..ffc942c31d0
 --- /dev/null
 +++ b/UI/Haiku/Application.h
 @@ -0,0 +1,110 @@
@@ -713,10 +713,10 @@ index 0000000..ffc942c
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000..46c6f6c
+index 00000000000..4a6edb94688
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,413 @@
+@@ -0,0 +1,470 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -737,7 +737,9 @@ index 0000000..46c6f6c
 +#include <CardLayout.h>
 +#include <GroupView.h>
 +#include <LayoutBuilder.h>
++#include <MenuItem.h>
 +#include <MessageFilter.h>
++#include <PopUpMenu.h>
 +#include <String.h>
 +#include <TextControl.h>
 +#include <TextView.h>
@@ -952,6 +954,58 @@ index 0000000..46c6f6c
 +    m_reload_button->SetLabel(state.loading ? "Stop" : "Reload");
 +}
 +
++// Build and run the native <select> menu for a tab's page. It opens at the control -- screen coordinates derived
++// from that tab's PageView -- and blocks this window thread while the user chooses, as a modal menu should; the
++// chosen option id, or none on cancel/dismiss, is posted back to the Core thread. The engine holds the element
++// open until that reply, so every exit path reports exactly once.
++void BrowserWindow::show_select_dropdown(u64 tab_id, BMessage const& request)
++{
++    auto it = m_tabs.find(tab_id);
++    if (it == m_tabs.end()) {
++        post_to_tab(tab_id, [](Tab& tab) { tab.select_dropdown_closed({}); });
++        return;
++    }
++
++    auto* menu = new BPopUpMenu("select", false, false);
++    int32 count = request.GetInt32("count", 0);
++    for (int32 i = 0; i < count; ++i) {
++        int32 kind = request.GetInt32("kind", i, 0);
++        if (kind == 3) {
++            menu->AddSeparatorItem();
++            continue;
++        }
++        char const* raw_label = nullptr;
++        if (request.FindString("label", i, &raw_label) != B_OK || raw_label == nullptr)
++            raw_label = "";
++        BString label;
++        if (kind == 1)
++            label << "    "; // indent a grouped option under its heading
++        label << raw_label;
++
++        auto* item_message = new BMessage(kMsgShowSelectDropdown);
++        item_message->AddInt32("opt_id", request.GetInt32("opt_id", i, -1));
++        auto* item = new BMenuItem(label.String(), item_message);
++        item->SetMarked(request.GetBool("selected", i, false));
++        if (kind == 2 || request.GetBool("disabled", i, false))
++            item->SetEnabled(false);
++        menu->AddItem(item);
++    }
++
++    BPoint where = it->value.page_view->ConvertToScreen(
++        BPoint(request.GetInt32("x", 0), request.GetInt32("y", 0)));
++    BMenuItem* chosen = menu->Go(where, false, true);
++
++    Optional<u32> selected_id;
++    if (chosen != nullptr && chosen->Message() != nullptr) {
++        int32 opt_id = chosen->Message()->GetInt32("opt_id", -1);
++        if (opt_id >= 0)
++            selected_id = static_cast<u32>(opt_id);
++    }
++    delete menu;
++
++    post_to_tab(tab_id, [selected_id](Tab& tab) { tab.select_dropdown_closed(selected_id); });
++}
++
 +void BrowserWindow::MessageReceived(BMessage* message)
 +{
 +    uint64 tab_id = 0;
@@ -1026,6 +1080,9 @@ index 0000000..46c6f6c
 +        return;
 +    case kMsgConfirmQuit:
 +        show_quit_confirmation(BMessenger(this), message->GetString("reason", ""));
++        return;
++    case kMsgShowSelectDropdown:
++        show_select_dropdown(tab_id, *message);
 +        return;
 +
 +    // ---- Dialog replies ----
@@ -1132,10 +1189,10 @@ index 0000000..46c6f6c
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000..14f972f
+index 00000000000..659e96c4182
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,78 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1194,6 +1251,7 @@ index 0000000..14f972f
 +    void activate_tab(u64 tab_id, bool activate_window);
 +    void apply_current_tab_state();
 +    void set_location_text(ByteString const&);
++    void show_select_dropdown(u64 tab_id, BMessage const& request);
 +
 +    u64 m_model_id { 0 };
 +    Optional<u64> m_current_tab_id;
@@ -1215,7 +1273,7 @@ index 0000000..14f972f
 +}
 diff --git a/UI/Haiku/CMakeLists.txt b/UI/Haiku/CMakeLists.txt
 new file mode 100644
-index 0000000..cb13563
+index 00000000000..cb13563d7c7
 --- /dev/null
 +++ b/UI/Haiku/CMakeLists.txt
 @@ -0,0 +1,48 @@
@@ -1269,7 +1327,7 @@ index 0000000..cb13563
 +)
 diff --git a/UI/Haiku/Dialogs.cpp b/UI/Haiku/Dialogs.cpp
 new file mode 100644
-index 0000000..715f3ef
+index 00000000000..715f3ef3ace
 --- /dev/null
 +++ b/UI/Haiku/Dialogs.cpp
 @@ -0,0 +1,147 @@
@@ -1422,7 +1480,7 @@ index 0000000..715f3ef
 +}
 diff --git a/UI/Haiku/Dialogs.h b/UI/Haiku/Dialogs.h
 new file mode 100644
-index 0000000..32d9f0d
+index 00000000000..32d9f0d87a5
 --- /dev/null
 +++ b/UI/Haiku/Dialogs.h
 @@ -0,0 +1,24 @@
@@ -1452,7 +1510,7 @@ index 0000000..32d9f0d
 +}
 diff --git a/UI/Haiku/KeyMapping.cpp b/UI/Haiku/KeyMapping.cpp
 new file mode 100644
-index 0000000..bb7672e
+index 00000000000..bb7672eb8a5
 --- /dev/null
 +++ b/UI/Haiku/KeyMapping.cpp
 @@ -0,0 +1,183 @@
@@ -1641,7 +1699,7 @@ index 0000000..bb7672e
 +}
 diff --git a/UI/Haiku/KeyMapping.h b/UI/Haiku/KeyMapping.h
 new file mode 100644
-index 0000000..b97bda5
+index 00000000000..b97bda52229
 --- /dev/null
 +++ b/UI/Haiku/KeyMapping.h
 @@ -0,0 +1,47 @@
@@ -1694,7 +1752,7 @@ index 0000000..b97bda5
 +}
 diff --git a/UI/Haiku/Ladybird.rdef b/UI/Haiku/Ladybird.rdef
 new file mode 100644
-index 0000000..0da057d
+index 00000000000..7d560906ec4
 --- /dev/null
 +++ b/UI/Haiku/Ladybird.rdef
 @@ -0,0 +1,62 @@
@@ -1760,13 +1818,12 @@ index 0000000..0da057d
 +	$"BA3CBBD1BA6DBB70BAB7BB3CBB1BBB3CBB97BB70BC26BBD1BCC8BC61BD78BD15"
 +	$"BE34BDE8BEF8BECF030A000100000A010101000A020102100117822204"
 +};
-
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 0000000..32c0aad
+index 00000000000..f2e92b2346a
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,65 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1808,6 +1865,7 @@ index 0000000..32c0aad
 +    kMsgShowPrompt = four_cc('l', 'b', 'D', 'P'),     // same, plus "default" string
 +    kMsgDismissDialogs = four_cc('l', 'b', 'D', 'X'), // "tab" u64, "dialog" u64
 +    kMsgConfirmQuit = four_cc('l', 'b', 'C', 'Q'),    // "reason" string; downloads would be lost
++    kMsgShowSelectDropdown = four_cc('l', 'b', 'S', 'd'), // "tab" u64, "x"/"y"/"min_width"/"count" int32, repeated "kind"/"label"/"opt_id"/"selected"/"disabled"
 +
 +    // BrowserWindow-internal (controls, shortcuts, dialog replies)
 +    kMsgBack = four_cc('l', 'b', 'B', 'k'),
@@ -1833,7 +1891,7 @@ index 0000000..32c0aad
 +}
 diff --git a/UI/Haiku/PageView.cpp b/UI/Haiku/PageView.cpp
 new file mode 100644
-index 0000000..dabdec7
+index 00000000000..dabdec78788
 --- /dev/null
 +++ b/UI/Haiku/PageView.cpp
 @@ -0,0 +1,444 @@
@@ -2283,7 +2341,7 @@ index 0000000..dabdec7
 +}
 diff --git a/UI/Haiku/PageView.h b/UI/Haiku/PageView.h
 new file mode 100644
-index 0000000..4a206a2
+index 00000000000..4a206a2ca32
 --- /dev/null
 +++ b/UI/Haiku/PageView.h
 @@ -0,0 +1,67 @@
@@ -2356,7 +2414,7 @@ index 0000000..4a206a2
 +}
 diff --git a/UI/Haiku/PresentSurface.h b/UI/Haiku/PresentSurface.h
 new file mode 100644
-index 0000000..c5a21e5
+index 00000000000..c5a21e57393
 --- /dev/null
 +++ b/UI/Haiku/PresentSurface.h
 @@ -0,0 +1,58 @@
@@ -2420,10 +2478,10 @@ index 0000000..c5a21e5
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000..ce95862
+index 00000000000..634acff9d5f
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,307 @@
+@@ -0,0 +1,369 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2528,6 +2586,13 @@ index 0000000..ce95862
 +    // WebDriver's Accept/Dismiss Alert resolve the dialog here, on Core; the window only closes its panel.
 +    m_view->on_request_accept_dialog = [this] { resolve_pending_dialog(true); };
 +    m_view->on_request_dismiss_dialog = [this] { resolve_pending_dialog(false); };
++
++    // Native <select> dropdown. The menu itself is a BPopUpMenu built and run on the window thread (nothing here
++    // may touch a BView); the chosen option id, or none, returns through select_dropdown_closed(). The engine
++    // holds the control open until exactly one of those arrives.
++    m_view->on_request_select_dropdown = [this](Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items) {
++        request_select_dropdown(content_position, minimum_width, move(items));
++    };
 +}
 +
 +static ByteString clean_tab_label(ByteString const& raw)
@@ -2730,13 +2795,68 @@ index 0000000..ce95862
 +        m_view->prompt_closed({});
 +}
 +
++// Flatten the engine's Vector<SelectItem> (options, option groups, separators) into parallel BMessage fields the
++// window thread can turn into BMenuItems without seeing a single LibWeb type, then hand it over. content_position
++// arrives in device pixels, which this UI maps 1:1 onto PageView coordinates (PageView::enqueue_mouse_event feeds
++// BView points straight to the engine as device pixels), so the window can convert it with ConvertToScreen().
++void Tab::request_select_dropdown(Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items)
++{
++    BMessage request(kMsgShowSelectDropdown);
++    request.AddInt32("x", content_position.x());
++    request.AddInt32("y", content_position.y());
++    request.AddInt32("min_width", minimum_width);
++
++    // kind: 0 option, 1 grouped option (indented), 2 group heading (disabled), 3 separator.
++    auto add_option = [&request](Web::HTML::SelectItemOption const& option, bool grouped) {
++        request.AddInt32("kind", grouped ? 1 : 0);
++        request.AddString("label", option.label.to_byte_string().characters());
++        request.AddInt32("opt_id", static_cast<int32>(option.id));
++        request.AddBool("selected", option.selected);
++        request.AddBool("disabled", option.disabled);
++    };
++
++    int32 count = 0;
++    for (auto const& item : items) {
++        if (item.has<Web::HTML::SelectItemOptionGroup>()) {
++            auto const& group = item.get<Web::HTML::SelectItemOptionGroup>();
++            request.AddInt32("kind", 2);
++            request.AddString("label", group.label.to_byte_string().characters());
++            request.AddInt32("opt_id", -1);
++            request.AddBool("selected", false);
++            request.AddBool("disabled", true);
++            ++count;
++            for (auto const& option : group.items) {
++                add_option(option, true);
++                ++count;
++            }
++        } else if (item.has<Web::HTML::SelectItemOption>()) {
++            add_option(item.get<Web::HTML::SelectItemOption>(), false);
++            ++count;
++        } else {
++            request.AddInt32("kind", 3);
++            request.AddString("label", "");
++            request.AddInt32("opt_id", -1);
++            request.AddBool("selected", false);
++            request.AddBool("disabled", true);
++            ++count;
++        }
++    }
++    request.AddInt32("count", count);
++    send(request);
++}
++
++void Tab::select_dropdown_closed(Optional<u32> selected_id)
++{
++    m_view->select_dropdown_closed(selected_id);
++}
++
 +}
 diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
 new file mode 100644
-index 0000000..d99aac7
+index 00000000000..d0a2f79591f
 --- /dev/null
 +++ b/UI/Haiku/Tab.h
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,81 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2780,6 +2900,8 @@ index 0000000..d99aac7
 +    void alert_closed(u64 dialog_id);
 +    void confirm_closed(u64 dialog_id, bool accepted);
 +    void prompt_closed(u64 dialog_id, Optional<String> text);
++    // Reply from the window's native <select> dropdown; {} means the menu closed without a choice.
++    void select_dropdown_closed(Optional<u32> selected_id);
 +
 +    // Title, URL, back/forward and loading state, sent when the tab becomes the window's current tab.
 +    void publish_chrome_state();
@@ -2801,6 +2923,7 @@ index 0000000..d99aac7
 +    void publish_loading_state();
 +    void show_dialog(DialogType, Utf16String const& message, Utf16String const& default_text = {});
 +    void resolve_pending_dialog(bool accepted);
++    void request_select_dropdown(Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items);
 +
 +    WindowModel& m_model;
 +    u64 m_id { 0 };
@@ -2817,7 +2940,7 @@ index 0000000..d99aac7
 +}
 diff --git a/UI/Haiku/TabStrip.cpp b/UI/Haiku/TabStrip.cpp
 new file mode 100644
-index 0000000..2b86f12
+index 00000000000..2b86f12e862
 --- /dev/null
 +++ b/UI/Haiku/TabStrip.cpp
 @@ -0,0 +1,141 @@
@@ -2964,7 +3087,7 @@ index 0000000..2b86f12
 +}
 diff --git a/UI/Haiku/TabStrip.h b/UI/Haiku/TabStrip.h
 new file mode 100644
-index 0000000..e96bbb8
+index 00000000000..e96bbb827e7
 --- /dev/null
 +++ b/UI/Haiku/TabStrip.h
 @@ -0,0 +1,54 @@
@@ -3024,7 +3147,7 @@ index 0000000..e96bbb8
 +}
 diff --git a/UI/Haiku/WebViewBridge.cpp b/UI/Haiku/WebViewBridge.cpp
 new file mode 100644
-index 0000000..572af6a
+index 00000000000..572af6afea4
 --- /dev/null
 +++ b/UI/Haiku/WebViewBridge.cpp
 @@ -0,0 +1,328 @@
@@ -3358,7 +3481,7 @@ index 0000000..572af6a
 +}
 diff --git a/UI/Haiku/WebViewBridge.h b/UI/Haiku/WebViewBridge.h
 new file mode 100644
-index 0000000..ee9067c
+index 00000000000..ee9067c7613
 --- /dev/null
 +++ b/UI/Haiku/WebViewBridge.h
 @@ -0,0 +1,79 @@
@@ -3443,7 +3566,7 @@ index 0000000..ee9067c
 +}
 diff --git a/UI/Haiku/WindowModel.cpp b/UI/Haiku/WindowModel.cpp
 new file mode 100644
-index 0000000..df03588
+index 00000000000..df035882f89
 --- /dev/null
 +++ b/UI/Haiku/WindowModel.cpp
 @@ -0,0 +1,243 @@
@@ -3692,7 +3815,7 @@ index 0000000..df03588
 +}
 diff --git a/UI/Haiku/WindowModel.h b/UI/Haiku/WindowModel.h
 new file mode 100644
-index 0000000..ffb8521
+index 00000000000..ffb852174e6
 --- /dev/null
 +++ b/UI/Haiku/WindowModel.h
 @@ -0,0 +1,78 @@
@@ -3776,7 +3899,7 @@ index 0000000..ffb8521
 +}
 diff --git a/UI/Haiku/main.cpp b/UI/Haiku/main.cpp
 new file mode 100644
-index 0000000..8263c4f
+index 00000000000..8263c4fcf3d
 --- /dev/null
 +++ b/UI/Haiku/main.cpp
 @@ -0,0 +1,140 @@
