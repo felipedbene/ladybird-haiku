@@ -1,0 +1,9 @@
+log:
+15:45:01.367  ready; press Enter fullscreen, then Esc or Exit
+15:45:09.886  click: requestFullscreen()
+15:45:09.888  fullscreenchange -> fullscreenElement=stage
+15:45:18.438  fullscreenchange -> fullscreenElement=null
+15:45:26.883  click: requestFullscreen()
+15:45:26.886  fullscreenchange -> fullscreenElement=stage
+15:45:35.439  click: document.exitFullscreen()
+15:45:35.443  fullscreenchange -> fullscreenElement=null
