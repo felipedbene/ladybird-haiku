@@ -3039,7 +3039,7 @@ index 0000000..c5a21e5
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000000..00bfda7751
+index 0000000000..fab3b9f2ae
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
 @@ -0,0 +1,631 @@
@@ -3195,6 +3195,17 @@ index 0000000000..00bfda7751
 +    install_context_menu(ContextMenuKind::SelectedTextLink);
 +    install_context_menu(ContextMenuKind::Image);
 +    install_context_menu(ContextMenuKind::Media);
++
++    // A dead WebContent process leaves the tab with no recovery path. LibWebView abandons the page and reports
++    // the crash so the chrome can offer a reload: on_web_content_crashed fires once when the process is lost
++    // (WebContentClient.cpp, deferred after handle_web_content_process_crash), and on_crash_overlay_state_change
++    // tracks whether the crash screen should be up -- true once the page is abandoned, false again after a reload
++    // has painted (ViewImplementation.cpp: set_crash_state, and the bitmap-swap reset in did_receive_paint).
++    m_view->on_web_content_crashed = [this](WebView::ViewImplementation::WebContentCrashReason) {
++        // The crashed document's process can no longer answer a dialog it opened; take any open panel down.
++        discard_pending_dialog_after_crash();
++    };
++    m_view->on_crash_overlay_state_change = [this](bool active) { publish_crash_state(active); };
 +}
 +
 +WebView::Menu& Tab::context_menu_for(ContextMenuKind kind)
@@ -3302,17 +3313,6 @@ index 0000000000..00bfda7751
 +{
 +    i32 counter = 0;
 +    activate_menu_level(context_menu_for(kind), index, counter);
-+
-+    // A dead WebContent process leaves the tab with no recovery path. LibWebView abandons the page and reports
-+    // the crash so the chrome can offer a reload: on_web_content_crashed fires once when the process is lost
-+    // (WebContentClient.cpp, deferred after handle_web_content_process_crash), and on_crash_overlay_state_change
-+    // tracks whether the crash screen should be up -- true once the page is abandoned, false again after a reload
-+    // has painted (ViewImplementation.cpp: set_crash_state, and the bitmap-swap reset in did_receive_paint).
-+    m_view->on_web_content_crashed = [this](WebView::ViewImplementation::WebContentCrashReason) {
-+        // The crashed document's process can no longer answer a dialog it opened; take any open panel down.
-+        discard_pending_dialog_after_crash();
-+    };
-+    m_view->on_crash_overlay_state_change = [this](bool active) { publish_crash_state(active); };
 +}
 +
 +static ByteString clean_tab_label(ByteString const& raw)
