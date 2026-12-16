@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>color input test</title>
+<style>
+  body { font-family: sans-serif; font-size: 28px; padding: 40px; }
+  #c { width: 160px; height: 90px; }
+  #out { margin-top: 24px; font-size: 40px; font-weight: bold; }
+  #swatch { display:inline-block; width:64px; height:64px; vertical-align:middle;
+            border:2px solid #000; margin-left:16px; }
+</style>
+</head>
+<body>
+<h1>&lt;input type=color&gt;</h1>
+<input type="color" id="c" value="#ff0000">
+<div id="out">value: #ff0000 (events: none)</div>
+<div>swatch: <span id="swatch" style="background:#ff0000"></span></div>
+<script>
+  var c = document.getElementById('c');
+  var out = document.getElementById('out');
+  var swatch = document.getElementById('swatch');
+  var inputs = 0, changes = 0;
+  function render() {
+    out.textContent = 'value: ' + c.value + ' (input x' + inputs + ', change x' + changes + ')';
+    swatch.style.background = c.value;
+  }
+  c.addEventListener('input', function(){ inputs++; render(); });
+  c.addEventListener('change', function(){ changes++; render(); });
+</script>
+</body>
+</html>
