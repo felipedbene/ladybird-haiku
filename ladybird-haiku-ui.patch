@@ -730,10 +730,10 @@ index 0000000..ffc942c
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..d1336b7146
+index 0000000000..1109a260ea
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,695 @@
+@@ -0,0 +1,726 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -744,6 +744,7 @@ index 0000000000..d1336b7146
 +#include <LibWebCommon/Page/ViewportIsFullscreen.h>
 +#include <UI/Haiku/Application.h>
 +#include <UI/Haiku/BrowserWindow.h>
++#include <UI/Haiku/CrashOverlay.h>
 +#include <UI/Haiku/Dialogs.h>
 +#include <UI/Haiku/Messages.h>
 +#include <UI/Haiku/PageView.h>
@@ -1168,6 +1169,28 @@ index 0000000000..d1336b7146
 +    dbgln("Ladybird(Haiku): exited fullscreen, window restored to {}x{}", (int)Frame().Width(), (int)Frame().Height());
 +}
 +
++// Shows or hides the crash overlay for a tab. The overlay is a child of that tab's PageView, so it is only
++// on screen while its tab is the visible card -- a background tab's crash screen appears when the user switches
++// to it -- and it is destroyed with the PageView when the tab closes. B_FOLLOW_ALL_SIDES keeps it over the whole
++// content area as the window resizes.
++void BrowserWindow::update_crash_overlay(TabState& state)
++{
++    if (state.crash_active) {
++        if (state.crash_overlay == nullptr) {
++            state.crash_overlay = new CrashOverlay(new BMessage(kMsgReloadOrStop));
++            state.crash_overlay->SetResizingMode(B_FOLLOW_ALL_SIDES);
++            state.page_view->AddChild(state.crash_overlay);
++        }
++        state.crash_overlay->MoveTo(0, 0);
++        state.crash_overlay->ResizeTo(state.page_view->Bounds().Width(), state.page_view->Bounds().Height());
++        state.crash_overlay->set_failed_url(state.crash_url.characters());
++        if (state.crash_overlay->IsHidden())
++            state.crash_overlay->Show();
++    } else if (state.crash_overlay != nullptr && !state.crash_overlay->IsHidden()) {
++        state.crash_overlay->Hide();
++    }
++}
++
 +void BrowserWindow::MessageReceived(BMessage* message)
 +{
 +    uint64 tab_id = 0;
@@ -1213,6 +1236,14 @@ index 0000000000..d1336b7146
 +            it->value.loading = message->GetBool("loading", false);
 +            if (is_current)
 +                apply_current_tab_state();
++        }
++        return;
++    case kMsgTabCrash:
++        if (auto it = m_tabs.find(tab_id); it != m_tabs.end()) {
++            it->value.crash_active = message->GetBool("active", false);
++            if (it->value.crash_active)
++                it->value.crash_url = message->GetString("url", "");
++            update_crash_overlay(it->value);
 +        }
 +        return;
 +    case kMsgCloseWindowNow:
@@ -1431,10 +1462,10 @@ index 0000000000..d1336b7146
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000000..1f43a3d363
+index 0000000000..a15d621f71
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,108 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1462,6 +1493,7 @@ index 0000000000..1f43a3d363
 +
 +namespace Ladybird {
 +
++class CrashOverlay;
 +class PageView;
 +class Tab;
 +class TabStrip;
@@ -1487,6 +1519,9 @@ index 0000000000..1f43a3d363
 +        bool can_go_back { false };
 +        bool can_go_forward { false };
 +        bool loading { false };
++        bool crash_active { false };
++        ByteString crash_url;
++        CrashOverlay* crash_overlay { nullptr }; // child of page_view; lazily made on first crash
 +    };
 +
 +    void post_to_model(Function<void(WindowModel&)>);
@@ -1504,6 +1539,7 @@ index 0000000000..1f43a3d363
 +    void populate_context_menu(BMenu*, BMessage const& level);
 +    void enter_fullscreen(u64 tab_id);
 +    void exit_fullscreen(u64 tab_id);
++    void update_crash_overlay(TabState&);
 +
 +    u64 m_model_id { 0 };
 +    Optional<u64> m_current_tab_id;
@@ -1540,10 +1576,10 @@ index 0000000000..1f43a3d363
 +}
 diff --git a/UI/Haiku/CMakeLists.txt b/UI/Haiku/CMakeLists.txt
 new file mode 100644
-index 0000000000..d595e8562a
+index 0000000000..f44302fb5e
 --- /dev/null
 +++ b/UI/Haiku/CMakeLists.txt
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,51 @@
 +# Native Haiku (DeBeOS) chrome for Ladybird.
 +#
 +# Threading model, which every file here follows (see Application.h):
@@ -1555,6 +1591,7 @@ index 0000000000..d595e8562a
 +target_sources(ladybird PRIVATE
 +    Application.cpp
 +    BrowserWindow.cpp
++    CrashOverlay.cpp
 +    Dialogs.cpp
 +    GeolocationProviderHaiku.cpp
 +    KeyMapping.cpp
@@ -2321,10 +2358,10 @@ index 0000000..0da057d
 
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 0000000000..112343c2a6
+index 0000000000..18d2b3e6d7
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,88 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2370,6 +2407,7 @@ index 0000000000..112343c2a6
 +    kMsgTabUrl = four_cc('l', 'b', 'T', 'U'),         // "tab" u64, "url" string
 +    kMsgTabNavState = four_cc('l', 'b', 'T', 'N'),    // "tab" u64, "back" bool, "forward" bool
 +    kMsgTabLoading = four_cc('l', 'b', 'T', 'L'),     // "tab" u64, "loading" bool
++    kMsgTabCrash = four_cc('l', 'b', 'T', 'C'),       // "tab" u64, "active" bool, "url" string (when active)
 +    kMsgCloseWindowNow = four_cc('l', 'b', 'C', 'W'), // no fields
 +    kMsgShowAlert = four_cc('l', 'b', 'D', 'A'),      // "tab" u64, "dialog" u64, "origin" string, "message" string
 +    kMsgShowConfirm = four_cc('l', 'b', 'D', 'C'),    // same fields as kMsgShowAlert
@@ -3001,10 +3039,10 @@ index 0000000..c5a21e5
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000000..cf292f6e01
+index 0000000000..fab3b9f2ae
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,596 @@
+@@ -0,0 +1,631 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -3157,6 +3195,17 @@ index 0000000000..cf292f6e01
 +    install_context_menu(ContextMenuKind::SelectedTextLink);
 +    install_context_menu(ContextMenuKind::Image);
 +    install_context_menu(ContextMenuKind::Media);
++
++    // A dead WebContent process leaves the tab with no recovery path. LibWebView abandons the page and reports
++    // the crash so the chrome can offer a reload: on_web_content_crashed fires once when the process is lost
++    // (WebContentClient.cpp, deferred after handle_web_content_process_crash), and on_crash_overlay_state_change
++    // tracks whether the crash screen should be up -- true once the page is abandoned, false again after a reload
++    // has painted (ViewImplementation.cpp: set_crash_state, and the bitmap-swap reset in did_receive_paint).
++    m_view->on_web_content_crashed = [this](WebView::ViewImplementation::WebContentCrashReason) {
++        // The crashed document's process can no longer answer a dialog it opened; take any open panel down.
++        discard_pending_dialog_after_crash();
++    };
++    m_view->on_crash_overlay_state_change = [this](bool active) { publish_crash_state(active); };
 +}
 +
 +WebView::Menu& Tab::context_menu_for(ContextMenuKind kind)
@@ -3337,6 +3386,30 @@ index 0000000000..cf292f6e01
 +    BMessage message(kMsgTabLoading);
 +    message.AddBool("loading", m_view->is_loading());
 +    send(message);
++}
++
++// The crash screen is a window-side overlay (CrashOverlay); the Core side only forwards the state and, when the
++// crash screen goes up, the URL the overlay should name. LibWebView keeps crash_overlay_failed_url() valid for
++// exactly the lifetime of the crash state.
++void Tab::publish_crash_state(bool active)
++{
++    BMessage message(kMsgTabCrash);
++    message.AddBool("active", active);
++    if (active)
++        message.AddString("url", m_view->crash_overlay_failed_url().to_byte_string().characters());
++    send(message);
++}
++
++// Unlike resolve_pending_dialog(), this never calls back into the view: the document that opened the dialog is
++// gone with its process, so there is nothing to resolve -- it only clears local state and closes the panel.
++void Tab::discard_pending_dialog_after_crash()
++{
++    if (m_pending_dialog == DialogType::None)
++        return;
++    m_pending_dialog = DialogType::None;
++    BMessage dismiss(kMsgDismissDialogs);
++    dismiss.AddUInt64("dialog", m_pending_dialog_id);
++    send(dismiss);
 +}
 +
 +void Tab::publish_chrome_state()
@@ -3603,10 +3676,10 @@ index 0000000000..cf292f6e01
 +}
 diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
 new file mode 100644
-index 0000000000..3b659d94f1
+index 0000000000..71fb83ab2c
 --- /dev/null
 +++ b/UI/Haiku/Tab.h
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,118 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -3696,6 +3769,8 @@ index 0000000000..3b659d94f1
 +    void publish_url();
 +    void publish_navigation_state();
 +    void publish_loading_state();
++    void publish_crash_state(bool active);
++    void discard_pending_dialog_after_crash();
 +    void show_dialog(DialogType, Utf16String const& message, Utf16String const& default_text = {});
 +    void resolve_pending_dialog(bool accepted);
 +    void request_file_picker(Web::HTML::FileFilter const&, Web::HTML::AllowMultipleFiles);
@@ -4835,6 +4910,118 @@ index 0000000000..c027d3d085
 +    app = nullptr;
 +    reap_helpers(helper_pids);
 +    return result;
++}
+diff --git a/UI/Haiku/CrashOverlay.cpp b/UI/Haiku/CrashOverlay.cpp
+new file mode 100644
+index 0000000000..67a528d367
+--- /dev/null
++++ b/UI/Haiku/CrashOverlay.cpp
+@@ -0,0 +1,65 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/CrashOverlay.h>
++
++#include <Button.h>
++#include <Font.h>
++#include <LayoutBuilder.h>
++#include <StringView.h>
++
++namespace Ladybird {
++
++CrashOverlay::CrashOverlay(BMessage* reload_message)
++    : BView("crash overlay", B_WILL_DRAW | B_FRAME_EVENTS)
++{
++    // Opaque panel colour: the crashed tab's last web frame stays in the backing store underneath, so the overlay
++    // has to cover it rather than compositing over it.
++    SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
++
++    auto* heading = new BStringView("heading", "This page has crashed.");
++    BFont heading_font(be_bold_font);
++    heading_font.SetSize(heading_font.Size() * 1.4f);
++    heading->SetFont(&heading_font);
++    heading->SetAlignment(B_ALIGN_CENTER);
++
++    m_url_label = new BStringView("url", "");
++    m_url_label->SetAlignment(B_ALIGN_CENTER);
++    m_url_label->SetHighUIColor(B_PANEL_TEXT_COLOR, B_DISABLED_LABEL_TINT);
++
++    auto* message = new BStringView("message", "You can reload it to try again.");
++    message->SetAlignment(B_ALIGN_CENTER);
++
++    m_reload_button = new BButton("reload", "Reload", reload_message);
++
++    // Centred both ways: glue on every side of a fixed centre column.
++    BLayoutBuilder::Group<>(this, B_VERTICAL)
++        .SetInsets(B_USE_WINDOW_SPACING)
++        .AddGlue()
++        .AddGroup(B_HORIZONTAL)
++            .AddGlue()
++            .AddGroup(B_VERTICAL, B_USE_SMALL_SPACING)
++                .Add(heading)
++                .Add(m_url_label)
++                .Add(message)
++                .AddStrut(B_USE_DEFAULT_SPACING)
++                .AddGroup(B_HORIZONTAL)
++                    .AddGlue()
++                    .Add(m_reload_button)
++                    .AddGlue()
++                .End()
++            .End()
++            .AddGlue()
++        .End()
++        .AddGlue();
++}
++
++void CrashOverlay::set_failed_url(char const* url)
++{
++    m_url_label->SetText(url != nullptr ? url : "");
++}
++
++}
+diff --git a/UI/Haiku/CrashOverlay.h b/UI/Haiku/CrashOverlay.h
+new file mode 100644
+index 0000000000..69d4cbf7e8
+--- /dev/null
++++ b/UI/Haiku/CrashOverlay.h
+@@ -0,0 +1,35 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <View.h>
++
++class BButton;
++class BMessage;
++class BStringView;
++
++namespace Ladybird {
++
++// The crash screen shown over a tab whose WebContent process has died. [W] only: a plain BView the window parents
++// to the crashed tab's PageView and sizes to it, so it hides the abandoned last frame. In the non-headless path
++// LibWebView draws no crash page of its own; it abandons the page and reports the state through
++// on_crash_overlay_state_change (ViewImplementation.cpp set_crash_state), so the chrome owns the overlay, the way
++// UI/Qt's WebContentView does. The Reload button posts kMsgReloadOrStop to the window, whose handler reloads the
++// current tab -- ViewImplementation::reload() retries the navigation the crash cut short.
++class CrashOverlay final : public BView {
++public:
++    // reload_message is posted to the window when Reload is pressed; the BButton takes ownership of it.
++    explicit CrashOverlay(BMessage* reload_message);
++
++    void set_failed_url(char const* url);
++
++private:
++    BStringView* m_url_label { nullptr };
++    BButton* m_reload_button { nullptr };
++};
++
 +}
 diff --git a/UI/Haiku/GeolocationProviderHaiku.cpp b/UI/Haiku/GeolocationProviderHaiku.cpp
 new file mode 100644
