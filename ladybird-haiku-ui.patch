@@ -713,10 +713,10 @@ index 0000000..ffc942c
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..89c9dbf581
+index 0000000000..e2d4a38087
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,531 @@
+@@ -0,0 +1,559 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1096,6 +1096,19 @@ index 0000000000..89c9dbf581
 +        if (auto panel = m_open_dialogs.take(message->GetUInt64("dialog", 0)); panel.has_value() && panel->IsValid())
 +            panel->SendMessage(B_QUIT_REQUESTED);
 +        return;
++    case kMsgShowColorPicker: {
++        auto picker_id = message->GetUInt64("picker", 0);
++        auto panel = show_color_picker(BMessenger(this), tab_id, picker_id,
++            static_cast<uint8>(message->GetInt32("r", 0)),
++            static_cast<uint8>(message->GetInt32("g", 0)),
++            static_cast<uint8>(message->GetInt32("b", 0)));
++        m_open_color_pickers.set(picker_id, panel);
++        return;
++    }
++    case kMsgDismissColorPicker:
++        if (auto panel = m_open_color_pickers.take(message->GetUInt64("picker", 0)); panel.has_value() && panel->IsValid())
++            panel->SendMessage(B_QUIT_REQUESTED);
++        return;
 +    case kMsgConfirmQuit:
 +        show_quit_confirmation(BMessenger(this), message->GetString("reason", ""));
 +        return;
@@ -1141,6 +1154,21 @@ index 0000000000..89c9dbf581
 +        }
 +        m_open_dialogs.remove(dialog_id);
 +        post_to_tab(tab_id, [dialog_id, text = move(text)](Tab& tab) mutable { tab.prompt_closed(dialog_id, move(text)); });
++        return;
++    }
++    case kMsgColorPickerChanged: {
++        auto picker_id = message->GetUInt64("picker", 0);
++        Gfx::Color color(static_cast<u8>(message->GetInt32("r", 0)), static_cast<u8>(message->GetInt32("g", 0)), static_cast<u8>(message->GetInt32("b", 0)));
++        post_to_tab(tab_id, [picker_id, color](Tab& tab) { tab.color_picker_changed(picker_id, color); });
++        return;
++    }
++    case kMsgColorPickerClosed: {
++        auto picker_id = message->GetUInt64("picker", 0);
++        Optional<Gfx::Color> color;
++        if (message->GetBool("accepted", false))
++            color = Gfx::Color(static_cast<u8>(message->GetInt32("r", 0)), static_cast<u8>(message->GetInt32("g", 0)), static_cast<u8>(message->GetInt32("b", 0)));
++        m_open_color_pickers.remove(picker_id);
++        post_to_tab(tab_id, [picker_id, color](Tab& tab) { tab.color_picker_closed(picker_id, color); });
 +        return;
 +    }
 +    case kMsgQuitConfirmed:
@@ -1250,10 +1278,10 @@ index 0000000000..89c9dbf581
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000000..2c081b4f36
+index 0000000000..be4823191f
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,92 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1341,6 +1369,7 @@ index 0000000000..2c081b4f36
 +    u64 m_file_picker_tab { 0 };
 +    u64 m_file_picker_id { 0 };
 +
++    HashMap<u64, BMessenger> m_open_color_pickers; // color picker id -> its panel
 +    bool m_may_quit { false };
 +};
 +
@@ -1402,10 +1431,10 @@ index 0000000000..8300125849
 +)
 diff --git a/UI/Haiku/Dialogs.cpp b/UI/Haiku/Dialogs.cpp
 new file mode 100644
-index 0000000000..5a4b5cde14
+index 0000000000..1a8d755012
 --- /dev/null
 +++ b/UI/Haiku/Dialogs.cpp
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,347 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1417,6 +1446,7 @@ index 0000000000..5a4b5cde14
 +
 +#include <Alert.h>
 +#include <Button.h>
++#include <ColorControl.h>
 +#include <Invoker.h>
 +#include <LayoutBuilder.h>
 +#include <String.h>
@@ -1552,6 +1582,114 @@ index 0000000000..5a4b5cde14
 +    return panel;
 +}
 +
++namespace {
++
++// <input type=color>. A BColorControl in a small window, asynchronous like the JS dialogs: it posts a
++// live kMsgColorPickerChanged on every edit (so the page's `input` event fires while the user picks) and
++// one kMsgColorPickerClosed when dismissed. Replies for the close exactly once.
++class ColorPickerWindow final : public BWindow {
++public:
++    enum : uint32 {
++        kMsgControlChanged = four_cc('l', 'b', 'K', 'h'),
++        kMsgOk = four_cc('l', 'b', 'K', 'o'),
++        kMsgCancel = four_cc('l', 'b', 'K', 'x'),
++    };
++
++    ColorPickerWindow(BMessenger target, u64 tab_id, u64 picker_id, rgb_color initial)
++        : BWindow(BRect(200, 200, 560, 420), "Ladybird", B_TITLED_WINDOW_LOOK, B_FLOATING_ALL_WINDOW_FEEL,
++              B_NOT_ZOOMABLE | B_NOT_MINIMIZABLE | B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS | B_CLOSE_ON_ESCAPE)
++        , m_target(target)
++        , m_tab_id(tab_id)
++        , m_picker_id(picker_id)
++    {
++        m_control = new BColorControl(BPoint(0, 0), B_CELLS_32x8, 8.0f, "color", new BMessage(kMsgControlChanged));
++        m_control->SetValue(initial);
++        auto* ok = new BButton("ok", "OK", new BMessage(kMsgOk));
++        auto* cancel = new BButton("cancel", "Cancel", new BMessage(kMsgCancel));
++        BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_DEFAULT_SPACING)
++            .SetInsets(B_USE_WINDOW_SPACING)
++            .Add(m_control)
++            .AddGroup(B_HORIZONTAL)
++                .AddGlue()
++                .Add(cancel)
++                .Add(ok)
++            .End();
++        SetDefaultButton(ok);
++        CenterOnScreen();
++    }
++
++    virtual void MessageReceived(BMessage* message) override
++    {
++        switch (message->what) {
++        case kMsgControlChanged:
++            send_color(kMsgColorPickerChanged, false);
++            return;
++        case kMsgOk:
++            send_color(kMsgColorPickerClosed, true);
++            m_replied = true;
++            Quit();
++            return;
++        case kMsgCancel:
++            reply_cancelled();
++            Quit();
++            return;
++        default:
++            BWindow::MessageReceived(message);
++        }
++    }
++
++    // Close box, Escape (B_CLOSE_ON_ESCAPE) and an early dismissal from the Core thread all come here.
++    virtual bool QuitRequested() override
++    {
++        reply_cancelled();
++        return true;
++    }
++
++private:
++    void send_color(uint32 what, bool accepted)
++    {
++        rgb_color color = m_control->ValueAsColor();
++        BMessage message(what);
++        message.AddUInt64("tab", m_tab_id);
++        message.AddUInt64("picker", m_picker_id);
++        if (what == kMsgColorPickerClosed)
++            message.AddBool("accepted", accepted);
++        message.AddInt32("r", color.red);
++        message.AddInt32("g", color.green);
++        message.AddInt32("b", color.blue);
++        m_target.SendMessage(&message);
++    }
++
++    void reply_cancelled()
++    {
++        if (m_replied)
++            return;
++        m_replied = true;
++        BMessage message(kMsgColorPickerClosed);
++        message.AddUInt64("tab", m_tab_id);
++        message.AddUInt64("picker", m_picker_id);
++        message.AddBool("accepted", false);
++        m_target.SendMessage(&message);
++    }
++
++    BMessenger m_target;
++    u64 m_tab_id { 0 };
++    u64 m_picker_id { 0 };
++    BColorControl* m_control { nullptr };
++    bool m_replied { false };
++};
++
++}
++
++BMessenger show_color_picker(BMessenger target, u64 tab_id, u64 picker_id, uint8 r, uint8 g, uint8 b)
++{
++    rgb_color initial = { r, g, b, 255 };
++    auto* window = new ColorPickerWindow(target, tab_id, picker_id, initial);
++    BMessenger panel(window);
++    window->Show();
++    return panel;
++}
++
 +void show_quit_confirmation(BMessenger target, char const* reason)
 +{
 +    auto* alert = new BAlert("Quit Ladybird?", reason, "Cancel", "Quit", nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
@@ -1646,10 +1784,10 @@ index 0000000000..5a4b5cde14
 +}
 diff --git a/UI/Haiku/Dialogs.h b/UI/Haiku/Dialogs.h
 new file mode 100644
-index 0000000000..8325801a1c
+index 0000000000..47ab19cd70
 --- /dev/null
 +++ b/UI/Haiku/Dialogs.h
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,38 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1675,6 +1813,7 @@ index 0000000000..8325801a1c
 +BMessenger show_alert(BMessenger target, u64 tab_id, u64 dialog_id, char const* origin, char const* message);
 +BMessenger show_confirm(BMessenger target, u64 tab_id, u64 dialog_id, char const* origin, char const* message);
 +BMessenger show_prompt(BMessenger target, u64 tab_id, u64 dialog_id, char const* origin, char const* message, char const* default_text);
++BMessenger show_color_picker(BMessenger target, u64 tab_id, u64 picker_id, uint8 r, uint8 g, uint8 b);
 +void show_quit_confirmation(BMessenger target, char const* reason);
 +
 +// A native <input type=file> picker: a BFilePanel targeting `target`, which replies with kMsgFilePicked (the
@@ -2000,10 +2139,10 @@ index 0000000..0da057d
 
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 0000000000..62a4a7b9fd
+index 0000000000..8a44aa7551
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,72 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2047,6 +2186,8 @@ index 0000000000..62a4a7b9fd
 +    kMsgConfirmQuit = four_cc('l', 'b', 'C', 'Q'),    // "reason" string; downloads would be lost
 +    kMsgShowFilePicker = four_cc('l', 'b', 'D', 'F'), // "tab" u64, "picker" u64, "multiple" bool; accept as "ext"/"mime" strings, "cat" int32s
 +    kMsgShowSelectDropdown = four_cc('l', 'b', 'S', 'd'), // "tab" u64, "x"/"y"/"min_width"/"count" int32, repeated "kind"/"label"/"opt_id"/"selected"/"disabled"
++    kMsgShowColorPicker = four_cc('l', 'b', 'K', 'p'),   // "tab" u64, "picker" u64, "r"/"g"/"b" int32 (sRGB 0-255)
++    kMsgDismissColorPicker = four_cc('l', 'b', 'K', 'd'), // "tab" u64, "picker" u64
 +
 +    // BrowserWindow-internal (controls, shortcuts, dialog replies)
 +    kMsgBack = four_cc('l', 'b', 'B', 'k'),
@@ -2064,6 +2205,8 @@ index 0000000000..62a4a7b9fd
 +    kMsgQuitConfirmed = four_cc('l', 'b', 'Q', 'c'),  // "which" int32
 +    kMsgFilePicked = four_cc('l', 'b', 'F', 'p'),     // BFilePanel reply to [W]: "refs" entry_refs on OK (B_CANCEL on cancel)
 +    kMsgDismissFilePicker = four_cc('l', 'b', 'D', 'f'), // "tab" u64, "picker" u64: Core resolved the picker (tab closing)
++    kMsgColorPickerChanged = four_cc('l', 'b', 'K', 'u'), // "tab" u64, "picker" u64, "r"/"g"/"b" int32 (live)
++    kMsgColorPickerClosed = four_cc('l', 'b', 'K', 'c'),  // "tab" u64, "picker" u64, "accepted" bool, "r"/"g"/"b" int32
 +
 +    // Core -> PageView (through PresentSurface's messenger)
 +    kMsgFrameReady = four_cc('l', 'b', 'F', 'r'),
@@ -2661,10 +2804,10 @@ index 0000000..c5a21e5
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000000..740edc8fe1
+index 0000000000..a4251cac1c
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,429 @@
+@@ -0,0 +1,474 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2677,6 +2820,7 @@ index 0000000000..740edc8fe1
 +#include <LibWebCommon/HTML/SelectedFile.h>
 +#include <LibWebView/Application.h>
 +#include <LibWebView/Menu.h>
++#include <LibWebCommon/HTML/ColorPickerUpdateState.h>
 +#include <LibWebView/URL.h>
 +#include <LibWebView/Utilities.h>
 +#include <UI/Haiku/Application.h>
@@ -2784,6 +2928,22 @@ index 0000000000..740edc8fe1
 +    // holds the control open until exactly one of those arrives.
 +    m_view->on_request_select_dropdown = [this](Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items) {
 +        request_select_dropdown(content_position, minimum_width, move(items));
++    };
++
++    // <input type=color>: ViewImplementation.h hands us the current color and expects
++    // color_picker_update(Optional<Color>, Update|Closed) back -- Update on each live change, Closed on dismiss.
++    m_view->on_request_color_picker = [this](Gfx::Color current_color) {
++        if (m_suppress_dialogs_until_navigation) {
++            m_view->color_picker_update({}, Web::HTML::ColorPickerUpdateState::Closed);
++            return;
++        }
++        m_pending_color_picker_id = m_next_color_picker_id++;
++        BMessage request(kMsgShowColorPicker);
++        request.AddUInt64("picker", m_pending_color_picker_id);
++        request.AddInt32("r", current_color.red());
++        request.AddInt32("g", current_color.green());
++        request.AddInt32("b", current_color.blue());
++        send(request);
 +    };
 +}
 +
@@ -2908,6 +3068,7 @@ index 0000000000..740edc8fe1
 +    m_suppress_dialogs_until_navigation = true;
 +    resolve_pending_dialog(false);
 +    resolve_pending_file_picker();
++    resolve_pending_color_picker();
 +
 +    if (!m_view->needs_beforeunload_check()) {
 +        auto close = m_view->prepare_for_immediate_close();
@@ -2959,6 +3120,33 @@ index 0000000000..740edc8fe1
 +    BMessage dismiss(kMsgDismissDialogs);
 +    dismiss.AddUInt64("dialog", m_pending_dialog_id);
 +    send(dismiss);
++}
++
++void Tab::resolve_pending_color_picker()
++{
++    if (m_pending_color_picker_id == 0)
++        return;
++    auto picker_id = m_pending_color_picker_id;
++    m_pending_color_picker_id = 0;
++    m_view->color_picker_update({}, Web::HTML::ColorPickerUpdateState::Closed);
++    BMessage dismiss(kMsgDismissColorPicker);
++    dismiss.AddUInt64("picker", picker_id);
++    send(dismiss);
++}
++
++void Tab::color_picker_changed(u64 picker_id, Gfx::Color color)
++{
++    if (m_pending_color_picker_id == 0 || picker_id != m_pending_color_picker_id)
++        return;
++    m_view->color_picker_update(color, Web::HTML::ColorPickerUpdateState::Update);
++}
++
++void Tab::color_picker_closed(u64 picker_id, Optional<Gfx::Color> color)
++{
++    if (m_pending_color_picker_id == 0 || picker_id != m_pending_color_picker_id)
++        return;
++    m_pending_color_picker_id = 0;
++    m_view->color_picker_update(color, Web::HTML::ColorPickerUpdateState::Closed);
 +}
 +
 +void Tab::alert_closed(u64 dialog_id)
@@ -3096,10 +3284,10 @@ index 0000000000..740edc8fe1
 +}
 diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
 new file mode 100644
-index 0000000000..d00987fbd1
+index 0000000000..9d6a6a389d
 --- /dev/null
 +++ b/UI/Haiku/Tab.h
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,104 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -3155,6 +3343,10 @@ index 0000000000..d00987fbd1
 +    // The window's BFilePanel answering <input type=file>, with the chosen paths (empty if the user cancelled).
 +    void file_picker_closed(u64 picker_id, Vector<ByteString> paths);
 +
++    // Replies from the window's native color picker (<input type=color>). Stale ids are ignored.
++    void color_picker_changed(u64 picker_id, Gfx::Color color);
++    void color_picker_closed(u64 picker_id, Optional<Gfx::Color> color);
++
 +    // Title, URL, back/forward and loading state, sent when the tab becomes the window's current tab.
 +    void publish_chrome_state();
 +
@@ -3178,6 +3370,7 @@ index 0000000000..d00987fbd1
 +    void request_file_picker(Web::HTML::FileFilter const&, Web::HTML::AllowMultipleFiles);
 +    void resolve_pending_file_picker();
 +    void request_select_dropdown(Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items);
++    void resolve_pending_color_picker();
 +
 +    WindowModel& m_model;
 +    u64 m_id { 0 };
@@ -3193,6 +3386,9 @@ index 0000000000..d00987fbd1
 +    bool m_file_picker_pending { false };
 +    u64 m_file_picker_id { 0 };
 +    u64 m_next_file_picker_id { 1 };
++
++    u64 m_pending_color_picker_id { 0 };
++    u64 m_next_color_picker_id { 1 };
 +};
 +
 +}
