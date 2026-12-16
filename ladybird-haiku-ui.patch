@@ -713,10 +713,10 @@ index 0000000..ffc942c
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..7b54ec773d
+index 0000000000..d1336b7146
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,640 @@
+@@ -0,0 +1,695 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -724,6 +724,7 @@ index 0000000000..7b54ec773d
 + */
 +
 +#include <LibWebView/Application.h>
++#include <LibWebCommon/Page/ViewportIsFullscreen.h>
 +#include <UI/Haiku/Application.h>
 +#include <UI/Haiku/BrowserWindow.h>
 +#include <UI/Haiku/Dialogs.h>
@@ -748,6 +749,7 @@ index 0000000000..7b54ec773d
 +#include <MenuItem.h>
 +#include <MessageFilter.h>
 +#include <PopUpMenu.h>
++#include <Screen.h>
 +#include <String.h>
 +#include <TextControl.h>
 +#include <TextView.h>
@@ -824,7 +826,10 @@ index 0000000000..7b54ec773d
 +    m_pages = new BCardLayout();
 +    auto* pages_view = new BView("pages", 0, m_pages);
 +
-+    BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
++    // The tab strip and the toolbar together are the chrome. Wrapping them in one view lets the Fullscreen API
++    // hide the whole bar as a unit (enter_fullscreen()) so the page fills the window, and show it again on exit.
++    m_chrome = new BView("chrome", 0);
++    BLayoutBuilder::Group<>(m_chrome, B_VERTICAL, 0)
 +        .Add(m_tab_strip)
 +        .AddGroup(B_HORIZONTAL, B_USE_SMALL_SPACING)
 +            .SetInsets(B_USE_SMALL_SPACING, B_USE_SMALL_SPACING, B_USE_SMALL_SPACING, B_USE_SMALL_SPACING)
@@ -833,7 +838,10 @@ index 0000000000..7b54ec773d
 +            .Add(m_reload_button)
 +            .Add(m_location, 10.0f)
 +            .Add(m_new_tab_button)
-+        .End()
++        .End();
++
++    BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
++        .Add(m_chrome)
 +        .Add(pages_view, 1.0f);
 +
 +    // Command+W closes the current tab rather than the window (BWindow binds it to B_QUIT_REQUESTED by default,
@@ -1102,6 +1110,47 @@ index 0000000000..7b54ec773d
 +}
 +
 +
++// Fullscreen is a window-thread transition. Haiku's BWindow has no SetFullScreen, so it is done by hand the way
++// native apps do: save the frame and decorator, drop the border, and grow to the screen; the whole chrome bar is
++// hidden so the page fills the window, and the engine is told its viewport is now fullscreen so the fullscreen
++// element sizes to it. The page keeps key focus so Escape reaches WebContent, whose own "fully exit fullscreen"
++// (and Document.exitFullscreen()) calls back through kMsgExitFullscreen.
++void BrowserWindow::enter_fullscreen(u64 tab_id)
++{
++    if (m_fullscreen)
++        return;
++    m_fullscreen = true;
++    m_restore_frame = Frame();
++    m_restore_look = Look();
++    if (m_chrome && !m_chrome->IsHidden())
++        m_chrome->Hide();
++    SetLook(B_NO_BORDER_WINDOW_LOOK);
++    BScreen screen(this);
++    BRect screen_frame = screen.Frame();
++    MoveTo(screen_frame.left, screen_frame.top);
++    ResizeTo(screen_frame.Width(), screen_frame.Height());
++    if (m_current_tab_id.has_value()) {
++        if (auto it = m_tabs.find(*m_current_tab_id); it != m_tabs.end())
++            it->value.page_view->MakeFocus(true);
++    }
++    post_to_tab(tab_id, [](Tab& tab) { tab.view().set_is_fullscreen(Web::ViewportIsFullscreen::Yes); });
++    dbgln("Ladybird(Haiku): entered fullscreen, window now {}x{}", (int)Frame().Width(), (int)Frame().Height());
++}
++
++void BrowserWindow::exit_fullscreen(u64 tab_id)
++{
++    if (!m_fullscreen)
++        return;
++    m_fullscreen = false;
++    SetLook(m_restore_look);
++    if (m_chrome && m_chrome->IsHidden())
++        m_chrome->Show();
++    MoveTo(m_restore_frame.left, m_restore_frame.top);
++    ResizeTo(m_restore_frame.Width(), m_restore_frame.Height());
++    post_to_tab(tab_id, [](Tab& tab) { tab.view().set_is_fullscreen(Web::ViewportIsFullscreen::No); });
++    dbgln("Ladybird(Haiku): exited fullscreen, window restored to {}x{}", (int)Frame().Width(), (int)Frame().Height());
++}
++
 +void BrowserWindow::MessageReceived(BMessage* message)
 +{
 +    uint64 tab_id = 0;
@@ -1210,6 +1259,12 @@ index 0000000000..7b54ec773d
 +        return;
 +    case kMsgShowContextMenu:
 +        show_context_menu(*message);
++        return;
++    case kMsgEnterFullscreen:
++        enter_fullscreen(tab_id);
++        return;
++    case kMsgExitFullscreen:
++        exit_fullscreen(tab_id);
 +        return;
 +
 +    // ---- Dialog replies ----
@@ -1359,10 +1414,10 @@ index 0000000000..7b54ec773d
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000000..c93ec930af
+index 0000000000..1f43a3d363
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,103 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1430,6 +1485,8 @@ index 0000000000..c93ec930af
 +    void show_select_dropdown(u64 tab_id, BMessage const& request);
 +    void show_context_menu(BMessage const&);
 +    void populate_context_menu(BMenu*, BMessage const& level);
++    void enter_fullscreen(u64 tab_id);
++    void exit_fullscreen(u64 tab_id);
 +
 +    u64 m_model_id { 0 };
 +    Optional<u64> m_current_tab_id;
@@ -1443,6 +1500,10 @@ index 0000000000..c93ec930af
 +    BTextControl* m_location { nullptr };
 +    BString m_last_location_text; // what set_location_text() last put in the field; anything else is the user's
 +    BCardLayout* m_pages { nullptr };
++    BView* m_chrome { nullptr };   // tab strip + toolbar; hidden as a unit while a page is fullscreen
++    bool m_fullscreen { false };
++    BRect m_restore_frame;                              // window frame saved on enter, restored on exit
++    window_look m_restore_look { B_DOCUMENT_WINDOW_LOOK }; // decorator saved on enter, restored on exit
 +
 +    HashMap<u64, BMessenger> m_open_dialogs; // dialog id -> its panel
 +
@@ -2225,10 +2286,10 @@ index 0000000..0da057d
 
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 0000000000..ce9f8cc59e
+index 0000000000..6d79dad758
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,86 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2285,6 +2346,8 @@ index 0000000000..ce9f8cc59e
 +    kMsgShowColorPicker = four_cc('l', 'b', 'K', 'p'),   // "tab" u64, "picker" u64, "r"/"g"/"b" int32 (sRGB 0-255)
 +    kMsgDismissColorPicker = four_cc('l', 'b', 'K', 'd'), // "tab" u64, "picker" u64
 +    kMsgShowContextMenu = four_cc('l', 'b', 'X', 'M'), // "tab" u64, "kind" int32, "x"/"y" int32, "menu" message
++    kMsgEnterFullscreen = four_cc('l', 'b', 'F', 's'), // "tab" u64; Element.requestFullscreen()
++    kMsgExitFullscreen = four_cc('l', 'b', 'F', 'e'),  // "tab" u64; exitFullscreen()/Esc (engine-initiated)
 +
 +    // BrowserWindow-internal (controls, shortcuts, dialog replies)
 +    kMsgBack = four_cc('l', 'b', 'B', 'k'),
@@ -2902,10 +2965,10 @@ index 0000000..c5a21e5
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000000..c84dc6686e
+index 0000000000..cf292f6e01
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,588 @@
+@@ -0,0 +1,596 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2977,6 +3040,14 @@ index 0000000000..c84dc6686e
 +    m_view->on_load_start = [this] { m_suppress_dialogs_until_navigation = false; };
 +    m_view->on_activate_tab = [this] { m_model.activate_tab(m_id); };
 +    m_view->on_close = [this] { m_model.definitely_close_tab(m_id); }; // window.close() (Qt Tab.cpp:798-800)
++
++    // Fullscreen API. The engine fires these for Element.requestFullscreen()/Document.exitFullscreen() and for
++    // the Esc key as well -- LibWeb's EventHandler runs "fully exit fullscreen" on Escape (EventHandler.cpp) and
++    // WebContentPage.cpp routes both exits through on_exit_fullscreen_window -- so the JS exit and Esc arrive
++    // identically. The BWindow fullscreen transition is window-thread work, so it travels as a message; the
++    // window drives set_is_fullscreen once it has applied the transition.
++    m_view->on_fullscreen_window = [this] { BMessage message(kMsgEnterFullscreen); send(message); };
++    m_view->on_exit_fullscreen_window = [this] { BMessage message(kMsgExitFullscreen); send(message); };
 +
 +    // Must return the new view's handle synchronously (ViewImplementation.h:414), which is why tabs and their
 +    // views are created on the Core thread and the window is told afterwards. Popups open as tabs.
