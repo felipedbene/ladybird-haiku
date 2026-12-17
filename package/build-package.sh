@@ -52,7 +52,15 @@ VERSION="0~git${COMMIT}"
 # IPC::Connection owner-thread VERIFY (LibIPC/Connection.cpp:152,196) aborts at
 # launch with an illegal instruction. The fix returns find_thread(nullptr), so
 # the browser actually starts. Revisions 1-5 never ran a window.
-REVISION=6
+# Revision 7: the native browser chrome of issues #6 and #7 (#8, #16-#37): clean tab labels;
+# file, <select> and colour pickers; page context menu; Fullscreen API; geolocation prompt;
+# renderer-crash overlay; menu bar and zoom; find in page; downloads, history and bookmarks;
+# settings; printing; view source, console and a loopback-only DevTools server; tab favicons,
+# audio and loading indicators; tab management; omnibox suggestions and security indicator;
+# status bubble, rich clipboard, theme colour and external schemes; start page; private
+# windows and profiles; and the bundled pdf.js viewer (recipe phase `pdfjs`), without which
+# every PDF aborted WebContent.
+REVISION=7
 PKG="ladybird-${VERSION}-${REVISION}-arm64.hpkg"
 R="$OUT/pkgroot"
 P="$R/apps/Ladybird"
