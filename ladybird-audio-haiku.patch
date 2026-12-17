@@ -1,9 +1,102 @@
-diff --git a/Libraries/LibMedia/Audio/PlaybackStreamHaiku.cpp b/Libraries/LibMedia/Audio/PlaybackStreamHaiku.cpp
+diff --git a/Meta/CMake/audio.cmake b/Meta/CMake/audio.cmake
+index 2fa7982..d3055bc 100644
+--- a/Meta/CMake/audio.cmake
++++ b/Meta/CMake/audio.cmake
+@@ -4,6 +4,11 @@ include_guard()
+ if (APPLE AND NOT IOS)
+     set(LADYBIRD_AUDIO_BACKEND "AUDIO_UNIT")
+     return()
++elseif (HAIKU)
++    # Haiku has no PulseAudio, so without this it would fall through the
++    # NOT WIN32 branch below and leave LADYBIRD_AUDIO_BACKEND undefined.
++    set(LADYBIRD_AUDIO_BACKEND "HAIKU")
++    return()
+ elseif (NOT WIN32)
+     pkg_check_modules(PULSEAUDIO IMPORTED_TARGET libpulse)
+ 
+diff --git a/Services/AudioServer/AudioDevicesHaiku.cpp b/Services/AudioServer/AudioDevicesHaiku.cpp
 new file mode 100644
-index 00000000..bddd0e22
+index 0000000..a6dd732
 --- /dev/null
-+++ b/Libraries/LibMedia/Audio/PlaybackStreamHaiku.cpp
-@@ -0,0 +1,367 @@
++++ b/Services/AudioServer/AudioDevicesHaiku.cpp
+@@ -0,0 +1,41 @@
++/*
++ * Copyright (c) 2026, Felipe De Bene <felipe@debene.dev>
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <AK/ByteString.h>
++#include <AudioServer/PlatformAudio.h>
++#include <LibAudio/AudioDevices.h>
++
++namespace Audio {
++
++// Haiku's media_server mixes every application into one system output, so from
++// the browser's side there is a single default output device. Enumerating the
++// individual hardware nodes would need a BMediaRoster walk (GetAudioOutput /
++// GetLiveNodes); that is a future enhancement and is not required for playback,
++// which always targets the system mixer. Reporting the one default output here
++// (rather than the empty list the no-backend stub would give) keeps the
++// default-device path and getUserMedia's output enumeration working.
++//
++// No input devices are reported: audio capture is unsupported on this platform
++// (see PlatformAudio's record-stream stub), so advertising an input the backend
++// cannot open would be wrong.
++void watch_platform_audio_devices(AudioDeviceListCallback on_device_list)
++{
++    AudioDeviceEnumeration enumeration;
++    enumeration.outputs.append({
++        .dom_device_id = ByteString { "haiku:output:default" },
++        .label = ByteString { "Default Output" },
++        .group_id = {},
++        .sample_rate_hz = 48000,
++        .channel_count = 2,
++        .is_default = true,
++    });
++
++    // Haiku's mixer output does not change under us, so there is nothing to
++    // watch: the list is reported once and never revised.
++    on_device_list(move(enumeration));
++}
++
++}
+diff --git a/Services/AudioServer/CMakeLists.txt b/Services/AudioServer/CMakeLists.txt
+index 89b3b38..be6d949 100644
+--- a/Services/AudioServer/CMakeLists.txt
++++ b/Services/AudioServer/CMakeLists.txt
+@@ -56,8 +56,25 @@ elseif (LADYBIRD_AUDIO_BACKEND STREQUAL "WASAPI")
+     target_sources(audioserverservice PRIVATE PlaybackStreamWasapi.cpp)
+     target_compile_definitions(audioserverservice PRIVATE AUDIOSERVER_PLAYBACK_BACKEND=1)
+     target_link_libraries(audioserverservice PRIVATE ole32 avrt winmm)
++elseif (LADYBIRD_AUDIO_BACKEND STREQUAL "HAIKU")
++    # Playback goes through BSoundPlayer (Haiku Media Kit). Device enumeration
++    # reports the single system mixer output. Capture is not wired up, so
++    # AUDIOSERVER_CAPTURE_BACKEND is left undefined and PlatformAudio's stub
++    # rejects record-stream creation.
++    target_sources(audioserverservice PRIVATE
++        AudioDevicesHaiku.cpp
++        PlaybackStreamHaiku.cpp
++    )
++    target_compile_definitions(audioserverservice PRIVATE AUDIOSERVER_PLAYBACK_BACKEND=1 AUDIOSERVER_DEVICE_WATCH=1)
++    target_link_libraries(audioserverservice PRIVATE media be)
+ elseif (DEFINED LADYBIRD_AUDIO_BACKEND)
+     message(FATAL_ERROR "Please update ${CMAKE_CURRENT_LIST_FILE} for audio backend ${LADYBIRD_AUDIO_BACKEND}")
++else()
++    # Not a warning: with no backend AUDIOSERVER_PLAYBACK_BACKEND stays undefined
++    # and PlatformAudio rejects every stream, so the browser plays nothing, which
++    # is indistinguishable from broken audio at runtime. Fail the configure so a
++    # new platform has to say what it wants.
++    message(FATAL_ERROR "No audio backend was selected for this platform. Add one in Meta/CMake/audio.cmake and a branch here.")
+ endif()
+ 
+ if (WIN32)
+diff --git a/Services/AudioServer/PlaybackStreamHaiku.cpp b/Services/AudioServer/PlaybackStreamHaiku.cpp
+new file mode 100644
+index 0000000..670560f
+--- /dev/null
++++ b/Services/AudioServer/PlaybackStreamHaiku.cpp
+@@ -0,0 +1,328 @@
 +/*
 + * Copyright (c) 2026, Felipe De Bene <felipe@debene.dev>
 + *
@@ -15,11 +108,13 @@ index 00000000..bddd0e22
 +#include <AK/Mutex.h>
 +#include <AK/Span.h>
 +#include <AK/StdLibExtras.h>
-+#include <AK/Variant.h>
++#include <AK/Time.h>
 +#include <AK/Vector.h>
++#include <AudioServer/PlatformAudio.h>
++#include <AudioServer/PlaybackStreamHaiku.h>
++#include <LibAudio/ChannelMap.h>
++#include <LibAudio/SampleSpecification.h>
 +#include <LibCore/ThreadedPromise.h>
-+#include <LibMedia/Audio/ChannelMap.h>
-+#include <LibMedia/Audio/PlaybackStreamHaiku.h>
 +
 +#include <MediaDefs.h>
 +#include <SoundPlayer.h>
@@ -62,24 +157,18 @@ index 00000000..bddd0e22
 +        Volume,
 +    };
 +
-+    void resolve(AK::Duration time)
++    void resolve()
 +    {
-+        promise.visit(
-+            [](Empty) { VERIFY_NOT_REACHED(); },
-+            [&](NonnullRefPtr<Core::ThreadedPromise<void>>& promise) {
-+                promise->resolve();
-+            },
-+            [&](NonnullRefPtr<Core::ThreadedPromise<AK::Duration>>& promise) {
-+                promise->resolve(move(time));
-+            });
++        if (promise)
++            promise->resolve();
 +    }
 +
 +    Type type;
-+    Variant<Empty, NonnullRefPtr<Core::ThreadedPromise<void>>, NonnullRefPtr<Core::ThreadedPromise<AK::Duration>>> promise;
++    RefPtr<Core::ThreadedPromise<void>> promise {};
 +    Optional<double> data {};
 +};
 +
-+class HaikuAudioState : public RefCounted<HaikuAudioState> {
++class HaikuAudioState : public AtomicRefCounted<HaikuAudioState> {
 +public:
 +    static ErrorOr<NonnullRefPtr<HaikuAudioState>> create(PlaybackStream::AudioDataRequestCallback data_request_callback, OutputState initial_output_state, u32 target_latency_ms)
 +    {
@@ -113,8 +202,9 @@ index 00000000..bddd0e22
 +            return Error::from_string_literal("Haiku audio mixer negotiated an unusable format");
 +
 +        // Latency() needs a round trip to the media server, so it is read once
-+        // here rather than from the buffer callback.
-+        state->m_latency_frames = (state->m_player->Latency() * negotiated.frame_rate) / 1'000'000;
++        // here and handed to the data callback as the time the buffer it fills
++        // will reach the speakers, never read from the callback itself.
++        state->m_latency = AK::Duration::from_microseconds(state->m_player->Latency());
 +
 +        // The node runs for the stream's whole life and emits silence while
 +        // suspended. Stopping it instead would be tidier, but Stop() blocks for
@@ -149,11 +239,6 @@ index 00000000..bddd0e22
 +    }
 +
 +    SampleSpecification const& sample_specification() const { return m_sample_specification; }
-+
-+    AK::Duration last_sample_time() const
-+    {
-+        return AK::Duration::from_time_units(m_output_time, 1, m_sample_specification.sample_rate());
-+    }
 +
 +private:
 +    HaikuAudioState(PlaybackStream::AudioDataRequestCallback data_request_callback, OutputState initial_output_state)
@@ -190,27 +275,9 @@ index 00000000..bddd0e22
 +        auto was_paused = state.m_paused.load();
 +
 +        // Only Underrun -> No, so an explicit suspend that raced with the
-+        // underrun is not overwritten by the recovery. The compare-exchange
-+        // writes the state it found back into was_paused either way, so the
-+        // result does not need checking: on success it stays Underrun and the
-+        // resume below rebases the clock, and on failure it becomes whatever
-+        // the suspending thread set.
++        // underrun is not overwritten by the recovery.
 +        if (was_paused == Paused::Underrun && state.m_data_notified.exchange(false))
 +            (void)state.m_paused.compare_exchange_strong(was_paused, Paused::No);
-+
-+        // The buffer being filled now reaches the speakers one chain latency
-+        // from now, so what has been played is the performance clock's progress
-+        // since the last resume, bounded by what has actually been handed over.
-+        i64 output_time = state.m_frames_written;
-+        if (state.m_performance_time_at_resume >= 0) {
-+            auto elapsed = state.m_player->PerformanceTime() - state.m_performance_time_at_resume;
-+            output_time = state.m_frames_written_at_resume
-+                + (elapsed * state.m_sample_specification.sample_rate()) / 1'000'000
-+                - state.m_latency_frames;
-+            output_time = clamp(output_time, state.m_output_time.load(), state.m_frames_written);
-+        }
-+        state.m_output_time = output_time;
-+        auto output_timestamp = AK::Duration::from_time_units(output_time, 1, state.m_sample_specification.sample_rate());
 +
 +        if (auto task = state.dequeue_task(); task.has_value()) {
 +            switch (task->type) {
@@ -241,17 +308,14 @@ index 00000000..bddd0e22
 +                break;
 +            }
 +
-+            task->resolve(output_timestamp);
++            task->resolve();
 +        }
 +
 +        if (state.m_paused == Paused::No) {
-+            if (was_paused != Paused::No) {
-+                state.m_frames_written_at_resume = state.m_frames_written;
-+                state.m_performance_time_at_resume = state.m_player->PerformanceTime();
-+            }
-+
-+            auto written_buffer = state.m_data_request_callback(output_buffer);
-+            state.m_frames_written += static_cast<i64>(written_buffer.size() / channel_count);
++            // The buffer filled now reaches the speakers one chain latency from
++            // now; that is the time the mixer will start playing these frames.
++            auto buffer_starts_playing_at = MonotonicTime::now() + state.m_latency;
++            auto written_buffer = state.m_data_request_callback(output_buffer, buffer_starts_playing_at);
 +
 +            if (written_buffer.is_empty()) {
 +                state.m_paused = Paused::Underrun;
@@ -272,7 +336,7 @@ index 00000000..bddd0e22
 +
 +    BSoundPlayer* m_player { nullptr };
 +    SampleSpecification m_sample_specification;
-+    i64 m_latency_frames { 0 };
++    AK::Duration m_latency {};
 +
 +    Mutex m_task_queue_mutex;
 +    Vector<HaikuAudioTask, 4> m_task_queue;
@@ -287,15 +351,10 @@ index 00000000..bddd0e22
 +
 +    PlaybackStream::AudioDataRequestCallback m_data_request_callback;
 +    Atomic<bool> m_data_notified { false };
-+    // Only touched by the buffer callback.
-+    bigtime_t m_performance_time_at_resume { -1 };
-+    i64 m_frames_written_at_resume { 0 };
-+    i64 m_frames_written { 0 };
 +    float m_volume { 1.0f };
-+    Atomic<i64> m_output_time { 0 };
 +};
 +
-+NonnullRefPtr<PlaybackStream::CreatePromise> PlaybackStream::create_platform_playback_stream(OutputState initial_output_state, u32 target_latency_ms, AudioDataRequestCallback&& data_request_callback)
++NonnullRefPtr<PlaybackStream::CreatePromise> create_platform_playback_stream(OutputState initial_output_state, u32 target_latency_ms, PlaybackStream::AudioDataRequestCallback data_request_callback)
 +{
 +    return PlaybackStreamHaiku::create(initial_output_state, target_latency_ms, move(data_request_callback));
 +}
@@ -328,9 +387,9 @@ index 00000000..bddd0e22
 +    return m_state->sample_specification();
 +}
 +
-+NonnullRefPtr<Core::ThreadedPromise<AK::Duration>> PlaybackStreamHaiku::resume()
++NonnullRefPtr<Core::ThreadedPromise<void>> PlaybackStreamHaiku::resume()
 +{
-+    auto promise = Core::ThreadedPromise<AK::Duration>::create();
++    auto promise = Core::ThreadedPromise<void>::create();
 +    m_state->queue_task({ HaikuAudioTask::Type::Play, promise });
 +
 +    return promise;
@@ -357,11 +416,6 @@ index 00000000..bddd0e22
 +    m_state->notify_data_available();
 +}
 +
-+AK::Duration PlaybackStreamHaiku::total_time_played() const
-+{
-+    return m_state->last_sample_time();
-+}
-+
 +NonnullRefPtr<Core::ThreadedPromise<void>> PlaybackStreamHaiku::set_volume(double volume)
 +{
 +    auto promise = Core::ThreadedPromise<void>::create();
@@ -371,12 +425,12 @@ index 00000000..bddd0e22
 +}
 +
 +}
-diff --git a/Libraries/LibMedia/Audio/PlaybackStreamHaiku.h b/Libraries/LibMedia/Audio/PlaybackStreamHaiku.h
+diff --git a/Services/AudioServer/PlaybackStreamHaiku.h b/Services/AudioServer/PlaybackStreamHaiku.h
 new file mode 100644
-index 00000000..a224f16c
+index 0000000..895d2e7
 --- /dev/null
-+++ b/Libraries/LibMedia/Audio/PlaybackStreamHaiku.h
-@@ -0,0 +1,40 @@
++++ b/Services/AudioServer/PlaybackStreamHaiku.h
+@@ -0,0 +1,43 @@
 +/*
 + * Copyright (c) 2026, Felipe De Bene <felipe@debene.dev>
 + *
@@ -385,9 +439,9 @@ index 00000000..a224f16c
 +
 +#pragma once
 +
-+#include "PlaybackStream.h"
 +#include <AK/Error.h>
 +#include <AK/NonnullRefPtr.h>
++#include <LibAudio/PlaybackStream.h>
 +
 +namespace Audio {
 +
@@ -398,16 +452,19 @@ index 00000000..a224f16c
 +    static NonnullRefPtr<CreatePromise> create(OutputState initial_output_state, u32 target_latency_ms, AudioDataRequestCallback&&);
 +
 +    virtual SampleSpecification sample_specification() const override;
++    virtual StringView name() const override { return "Haiku Media Kit"sv; }
 +
-+    virtual NonnullRefPtr<Core::ThreadedPromise<AK::Duration>> resume() override;
++    virtual NonnullRefPtr<Core::ThreadedPromise<void>> resume() override;
 +    virtual NonnullRefPtr<Core::ThreadedPromise<void>> drain_buffer_and_suspend() override;
 +    virtual NonnullRefPtr<Core::ThreadedPromise<void>> discard_buffer_and_suspend() override;
 +
 +    virtual void notify_data_available() override;
 +
-+    virtual AK::Duration total_time_played() const override;
-+
 +    virtual NonnullRefPtr<Core::ThreadedPromise<void>> set_volume(double) override;
++
++    // Haiku's media_server owns the output for the stream's whole life; it is not
++    // handed to another process and taken away, so there is no loss to report.
++    virtual void set_on_output_lost(Function<void()>) override { }
 +
 +private:
 +    explicit PlaybackStreamHaiku(NonnullRefPtr<HaikuAudioState>);
@@ -417,40 +474,3 @@ index 00000000..a224f16c
 +};
 +
 +}
-diff --git a/Libraries/LibMedia/CMakeLists.txt b/Libraries/LibMedia/CMakeLists.txt
-index 315fe0b1..22630173 100644
---- a/Libraries/LibMedia/CMakeLists.txt
-+++ b/Libraries/LibMedia/CMakeLists.txt
-@@ -160,6 +160,16 @@ elseif(LADYBIRD_AUDIO_BACKEND STREQUAL "WASAPI")
-     target_sources(LibMedia PRIVATE Audio/PlaybackStreamWasapi.cpp)
-     target_compile_definitions(LibMedia PRIVATE LIBMEDIA_AUDIO_BACKEND=1)
-     target_link_libraries(LibMedia PRIVATE ole32 avrt winmm)
-+elseif(LADYBIRD_AUDIO_BACKEND STREQUAL "HAIKU")
-+    target_sources(LibMedia PRIVATE Audio/PlaybackStreamHaiku.cpp)
-+    target_compile_definitions(LibMedia PRIVATE LIBMEDIA_AUDIO_BACKEND=1)
-+    target_link_libraries(LibMedia PRIVATE media)
- elseif (DEFINED LADYBIRD_AUDIO_BACKEND)
-     message(FATAL_ERROR "Please update ${CMAKE_CURRENT_LIST_FILE} for audio backend ${LADYBIRD_AUDIO_BACKEND}")
-+else()
-+    # Not a warning: with no backend every stream becomes a NullPlaybackStream
-+    # and the browser plays nothing, which is indistinguishable from broken
-+    # audio at runtime. Fail the configure so a new platform has to say what
-+    # it wants.
-+    message(FATAL_ERROR "No audio backend was selected for this platform. Add one in Meta/CMake/audio.cmake and a branch here.")
- endif()
-diff --git a/Meta/CMake/audio.cmake b/Meta/CMake/audio.cmake
-index 2fa79829..d3055bc9 100644
---- a/Meta/CMake/audio.cmake
-+++ b/Meta/CMake/audio.cmake
-@@ -4,6 +4,11 @@ include_guard()
- if (APPLE AND NOT IOS)
-     set(LADYBIRD_AUDIO_BACKEND "AUDIO_UNIT")
-     return()
-+elseif (HAIKU)
-+    # Haiku has no PulseAudio, so without this it would fall through the
-+    # NOT WIN32 branch below and leave LADYBIRD_AUDIO_BACKEND undefined.
-+    set(LADYBIRD_AUDIO_BACKEND "HAIKU")
-+    return()
- elseif (NOT WIN32)
-     pkg_check_modules(PULSEAUDIO IMPORTED_TARGET libpulse)
- 
