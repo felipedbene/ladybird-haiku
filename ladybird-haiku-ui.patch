@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 8fa606d..6d86536 100644
+index 8fa606df0aa..6d865363c19 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -132,7 +132,7 @@ if (NOT (ENABLE_FUZZERS OR ENABLE_COMPILER_EXPLORER_BUILD OR ANDROID OR IOS))
@@ -27,7 +27,7 @@ index 8fa606d..6d86536 100644
      endif()
  endif()
 diff --git a/Libraries/LibCore/LocalServer.cpp b/Libraries/LibCore/LocalServer.cpp
-index 34a9426..295ffba 100644
+index 34a9426c4d4..295ffba9aca 100644
 --- a/Libraries/LibCore/LocalServer.cpp
 +++ b/Libraries/LibCore/LocalServer.cpp
 @@ -73,7 +73,7 @@ bool LocalServer::listen(ByteString const& address)
@@ -54,7 +54,7 @@ index 34a9426..295ffba 100644
      rc = ::listen(m_fd, 5);
      if (rc < 0) {
 diff --git a/Libraries/LibWebView/Process.cpp b/Libraries/LibWebView/Process.cpp
-index eb211c2..fc12053 100644
+index eb211c2f8fe..fc12053ca8b 100644
 --- a/Libraries/LibWebView/Process.cpp
 +++ b/Libraries/LibWebView/Process.cpp
 @@ -341,7 +341,7 @@ ErrorOr<int> Process::create_ipc_socket(ByteString const& socket_path)
@@ -79,7 +79,7 @@ index eb211c2..fc12053 100644
  
      return socket_fd;
 diff --git a/Meta/CMake/cmake_options.cmake b/Meta/CMake/cmake_options.cmake
-index d290b5b..7ce8d7a 100644
+index d290b5b2d6e..7ce8d7a6d0f 100644
 --- a/Meta/CMake/cmake_options.cmake
 +++ b/Meta/CMake/cmake_options.cmake
 @@ -22,7 +22,24 @@ else()
@@ -109,7 +109,7 @@ index d290b5b..7ce8d7a 100644
  option(ENABLE_INSTALL_FREEDESKTOP_FILES "Enable installing .desktop and .service files" ${freedesktop_files_default})
  option(LADYBIRD_ENABLE_CPPTRACE "Enable use of cpptrace as the default library for stacktraces. If not available falls back to backtrace.h" ON)
 diff --git a/UI/CMakeLists.txt b/UI/CMakeLists.txt
-index 605ee37..82ea00d 100644
+index 605ee377848..82ea00dfbce 100644
 --- a/UI/CMakeLists.txt
 +++ b/UI/CMakeLists.txt
 @@ -49,6 +49,8 @@ endfunction()
@@ -123,7 +123,7 @@ index 605ee37..82ea00d 100644
  endif()
 diff --git a/UI/Haiku/Application.cpp b/UI/Haiku/Application.cpp
 new file mode 100644
-index 0000000000..204e832714
+index 00000000000..204e8327140
 --- /dev/null
 +++ b/UI/Haiku/Application.cpp
 @@ -0,0 +1,485 @@
@@ -614,7 +614,7 @@ index 0000000000..204e832714
 +}
 diff --git a/UI/Haiku/Application.h b/UI/Haiku/Application.h
 new file mode 100644
-index 0000000..ffc942c
+index 00000000000..ffc942c31d0
 --- /dev/null
 +++ b/UI/Haiku/Application.h
 @@ -0,0 +1,110 @@
@@ -730,10 +730,10 @@ index 0000000..ffc942c
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..6008a2b287
+index 00000000000..159d4faa902
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,748 @@
+@@ -0,0 +1,964 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -746,8 +746,11 @@ index 0000000000..6008a2b287
 +#include <UI/Haiku/BrowserWindow.h>
 +#include <UI/Haiku/CrashOverlay.h>
 +#include <UI/Haiku/Dialogs.h>
++#include <UI/Haiku/LoadProgressView.h>
 +#include <UI/Haiku/Messages.h>
 +#include <UI/Haiku/PageView.h>
++#include <UI/Haiku/SecurityButton.h>
++#include <UI/Haiku/SuggestionWindow.h>
 +#include <UI/Haiku/Tab.h>
 +#include <UI/Haiku/TabStrip.h>
 +#include <UI/Haiku/WindowModel.h>
@@ -801,7 +804,13 @@ index 0000000000..6008a2b287
 +            return B_SKIP_MESSAGE;
 +        }
 +        if (bytes[0] == B_ESCAPE) {
-+            m_window->PostMessage(kMsgFocusLocation); // reselects; the URL is restored from the tab's state
++            m_window->PostMessage(kMsgOmniDismiss); // close the suggestion dropdown, else restore the URL
++            return B_SKIP_MESSAGE;
++        }
++        if (bytes[0] == B_UP_ARROW || bytes[0] == B_DOWN_ARROW) {
++            BMessage step(kMsgOmniStep);
++            step.AddInt32("dir", bytes[0] == B_DOWN_ARROW ? 1 : -1);
++            m_window->PostMessage(&step);
 +            return B_SKIP_MESSAGE;
 +        }
 +        return B_DISPATCH_MESSAGE;
@@ -839,7 +848,17 @@ index 0000000000..6008a2b287
 +
 +    m_location = new BTextControl("location", nullptr, "", nullptr);
 +    m_location->SetMessage(nullptr);
++    m_location->SetModificationMessage(new BMessage(kMsgLocationEdited));
 +    m_location->TextView()->AddFilter(new LocationKeyFilter(this, m_location->TextView()));
++
++    // Security indicator at the left of the location field (issue #7): reflects the page's URL scheme and opens
++    // the site-info panel when clicked.
++    m_security_button = new SecurityButton(new BMessage(kMsgCmdSiteInfo));
++    m_security_button->SetExplicitMinSize(BSize(22, 22));
++    m_security_button->SetExplicitMaxSize(BSize(22, 22));
++
++    // Indeterminate load-progress line under the toolbar (issue #7).
++    m_progress = new LoadProgressView();
 +
 +    m_pages = new BCardLayout();
 +    auto* pages_view = new BView("pages", 0, m_pages);
@@ -854,9 +873,11 @@ index 0000000000..6008a2b287
 +            .Add(m_back_button)
 +            .Add(m_forward_button)
 +            .Add(m_reload_button)
++            .Add(m_security_button)
 +            .Add(m_location, 10.0f)
 +            .Add(m_new_tab_button)
-+        .End();
++        .End()
++        .Add(m_progress);
 +
 +    BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
 +        .Add(m_chrome)
@@ -900,6 +921,10 @@ index 0000000000..6008a2b287
 +BrowserWindow::~BrowserWindow()
 +{
 +    clear_file_picker();
++    if (m_suggestions != nullptr) {
++        if (m_suggestions->LockLooper())
++            m_suggestions->Quit();
++    }
 +}
 +
 +void BrowserWindow::clear_file_picker()
@@ -970,6 +995,7 @@ index 0000000000..6008a2b287
 +    if (it == m_tabs.end())
 +        return;
 +    m_current_tab_id = tab_id;
++    close_suggestions();
 +    m_tab_strip->select(tab_id);
 +    if (auto index = m_pages->IndexOfView(it->value.page_view); index >= 0)
 +        m_pages->SetVisibleItem(index);
@@ -1020,6 +1046,165 @@ index 0000000000..6008a2b287
 +    m_back_button->SetEnabled(state.can_go_back);
 +    m_forward_button->SetEnabled(state.can_go_forward);
 +    m_reload_button->SetLabel(state.loading ? "Stop" : "Reload");
++    if (m_progress != nullptr)
++        m_progress->set_loading(state.loading);
++    update_security_indicator();
++}
++
++void BrowserWindow::focus_and_restore_location()
++{
++    if (m_current_tab_id.has_value()) {
++        if (auto it = m_tabs.find(*m_current_tab_id); it != m_tabs.end()) {
++            m_location->SetText(it->value.url.characters());
++            m_last_location_text = m_location->Text();
++        }
++    }
++    close_suggestions();
++    m_location->MakeFocus(true);
++    m_location->TextView()->SelectAll();
++    update_security_indicator();
++}
++
++void BrowserWindow::update_security_indicator()
++{
++    if (m_security_button == nullptr)
++        return;
++    ByteString url;
++    if (m_current_tab_id.has_value()) {
++        if (auto it = m_tabs.find(*m_current_tab_id); it != m_tabs.end())
++            url = it->value.url;
++    }
++    m_security_button->set_scheme(security_scheme_for_url(url));
++}
++
++void BrowserWindow::open_site_info()
++{
++    if (m_security_button == nullptr)
++        return;
++    ByteString url;
++    if (m_current_tab_id.has_value()) {
++        if (auto it = m_tabs.find(*m_current_tab_id); it != m_tabs.end())
++            url = it->value.url;
++    }
++
++    char const* connection = "Connection: unknown scheme";
++    switch (security_scheme_for_url(url)) {
++    case SecurityScheme::Https:
++        connection = "Connection: secure (HTTPS, encrypted)";
++        break;
++    case SecurityScheme::Http:
++        connection = "Connection: not secure (HTTP, cleartext)";
++        break;
++    case SecurityScheme::File:
++        connection = "Local file on this computer";
++        break;
++    case SecurityScheme::About:
++        connection = "Ladybird internal page";
++        break;
++    case SecurityScheme::Other:
++        connection = "Connection: unknown scheme";
++        break;
++    }
++
++    auto* menu = new BPopUpMenu("site info", false, false);
++    auto add_info = [menu](BString const& text) {
++        auto* item = new BMenuItem(text.String(), nullptr);
++        item->SetEnabled(false);
++        menu->AddItem(item);
++    };
++
++    add_info("Site information");
++    menu->AddSeparatorItem();
++    BString address("Address: ");
++    address << (url.is_empty() ? "(none)" : url.characters());
++    add_info(address);
++    add_info(connection);
++    // LibWebView does not surface the server certificate to the chrome at this revision, so no certificate detail
++    // is shown. Permission state is reported generically.
++    add_info("Location access: ask on request");
++
++    BPoint where = m_security_button->ConvertToScreen(BPoint(0, m_security_button->Bounds().Height() + 2));
++    menu->Go(where, true, false, false);
++    delete menu;
++}
++
++void BrowserWindow::location_text_edited()
++{
++    update_security_indicator();
++    if (!m_location->TextView()->IsFocus()) {
++        close_suggestions();
++        return;
++    }
++    ByteString text = m_location->Text();
++    auto input = String::from_utf8(StringView { text.characters(), text.length() });
++    if (input.is_error())
++        return;
++    auto token = ++m_omni_token;
++    post_to_current_tab([token, query = input.release_value()](Tab& tab) { tab.query_autocomplete(token, query); });
++}
++
++void BrowserWindow::show_suggestions(BMessage const& message)
++{
++    auto token = message.GetUInt64("token", 0);
++    if (token != m_omni_token)
++        return; // a result for text the user has already moved past
++    if (!m_location->TextView()->IsFocus()) {
++        close_suggestions();
++        return;
++    }
++
++    m_suggestion_nav.clear();
++    Vector<BString> displays;
++    Vector<BString> subtitles;
++    char const* nav = nullptr;
++    for (int32 i = 0; message.FindString("nav", i, &nav) == B_OK; ++i) {
++        m_suggestion_nav.append(ByteString { nav });
++        displays.append(BString { message.GetString("disp", i, nav) });
++        subtitles.append(BString { message.GetString("sub", i, "") });
++    }
++
++    if (m_suggestion_nav.is_empty()) {
++        close_suggestions();
++        return;
++    }
++
++    if (m_suggestions == nullptr)
++        m_suggestions = new SuggestionWindow(BMessenger(this));
++
++    BRect field = m_location->ConvertToScreen(m_location->Bounds());
++    m_suggestions->update(displays, subtitles, field);
++}
++
++void BrowserWindow::move_suggestion_selection(int direction)
++{
++    if (m_suggestions != nullptr && m_suggestions->is_showing())
++        m_suggestions->move_selection(direction);
++}
++
++void BrowserWindow::choose_suggestion(int row)
++{
++    if (row < 0 || static_cast<size_t>(row) >= m_suggestion_nav.size())
++        return;
++    auto nav = m_suggestion_nav[row];
++    close_suggestions();
++    auto input = String::from_utf8(StringView { nav.characters(), nav.length() });
++    if (input.is_error() || input.value().is_empty())
++        return;
++    if (m_current_tab_id.has_value()) {
++        if (auto it = m_tabs.find(*m_current_tab_id); it != m_tabs.end())
++            it->value.page_view->MakeFocus(true);
++    }
++    post_to_current_tab([input = input.release_value()](Tab& tab) {
++        tab.cancel_autocomplete();
++        tab.navigate_from_user_input(input);
++    });
++}
++
++void BrowserWindow::close_suggestions()
++{
++    m_suggestion_nav.clear();
++    if (m_suggestions != nullptr)
++        m_suggestions->close_panel();
 +}
 +
 +// Build and run the native <select> menu for a tab's page. It opens at the control -- screen coordinates derived
@@ -1241,8 +1426,10 @@ index 0000000000..6008a2b287
 +    case kMsgTabUrl:
 +        if (auto it = m_tabs.find(tab_id); it != m_tabs.end()) {
 +            it->value.url = message->GetString("url", "");
-+            if (is_current)
++            if (is_current) {
 +                set_location_text(it->value.url);
++                update_security_indicator();
++            }
 +        }
 +        return;
 +    case kMsgTabNavState:
@@ -1335,6 +1522,11 @@ index 0000000000..6008a2b287
 +        return;
 +    case kMsgExitFullscreen:
 +        exit_fullscreen(tab_id);
++        return;
++
++    // ---- Omnibox suggestions (Core -> window) ----
++    case kMsgOmniSuggestions:
++        show_suggestions(*message);
 +        return;
 +
 +    // ---- Dialog replies ----
@@ -1436,18 +1628,37 @@ index 0000000000..6008a2b287
 +        post_to_model([tab_id](WindowModel& model) { model.activate_tab(tab_id); });
 +        return;
 +    case kMsgFocusLocation:
-+        if (m_current_tab_id.has_value()) {
-+            if (auto it = m_tabs.find(*m_current_tab_id); it != m_tabs.end()) {
-+                m_location->SetText(it->value.url.characters());
-+                m_last_location_text = m_location->Text();
-+            }
-+        }
-+        m_location->MakeFocus(true);
-+        m_location->TextView()->SelectAll();
++        focus_and_restore_location();
++        return;
++    case kMsgLocationEdited:
++        location_text_edited();
++        return;
++    case kMsgOmniStep:
++        move_suggestion_selection(message->GetInt32("dir", 0));
++        return;
++    case kMsgOmniChosen:
++        choose_suggestion(message->GetInt32("row", -1));
++        return;
++    case kMsgOmniDismiss:
++        if (m_suggestions != nullptr && m_suggestions->is_showing())
++            close_suggestions();
++        else
++            focus_and_restore_location();
++        return;
++    case kMsgCmdSiteInfo:
++        open_site_info();
 +        return;
 +    case kMsgNavigate: {
-+        auto const* text = message->GetString("text", "");
-+        auto input = String::from_utf8(StringView { text, strlen(text) });
++        // A highlighted suggestion (arrow-selected row) wins over the raw typed text.
++        ByteString chosen_text;
++        if (m_suggestions != nullptr && m_suggestions->is_showing()) {
++            if (auto row = m_suggestions->selected_row(); row >= 0 && static_cast<size_t>(row) < m_suggestion_nav.size())
++                chosen_text = m_suggestion_nav[row];
++        }
++        close_suggestions();
++        auto const* field_text = message->GetString("text", "");
++        auto source = chosen_text.is_empty() ? ByteString { field_text } : chosen_text;
++        auto input = String::from_utf8(StringView { source.characters(), source.length() });
 +        if (input.is_error() || input.value().is_empty())
 +            return;
 +        // Hand focus to the page first, so the URL the navigation reports can replace the typed text.
@@ -1455,7 +1666,10 @@ index 0000000000..6008a2b287
 +            if (auto it = m_tabs.find(*m_current_tab_id); it != m_tabs.end())
 +                it->value.page_view->MakeFocus(true);
 +        }
-+        post_to_current_tab([input = input.release_value()](Tab& tab) { tab.navigate_from_user_input(input); });
++        post_to_current_tab([input = input.release_value()](Tab& tab) {
++            tab.cancel_autocomplete();
++            tab.navigate_from_user_input(input);
++        });
 +        return;
 +    }
 +    default:
@@ -1476,18 +1690,20 @@ index 0000000000..6008a2b287
 +void BrowserWindow::WindowActivated(bool active)
 +{
 +    BWindow::WindowActivated(active);
-+    if (!active)
++    if (!active) {
++        close_suggestions();
 +        return;
++    }
 +    Application::post_to_core([model_id = m_model_id] { Application::the().set_active_window(model_id); });
 +}
 +
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000000..a15d621f71
+index 00000000000..ab92dbcfd2d
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,125 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1499,6 +1715,7 @@ index 0000000000..a15d621f71
 +#include <AK/ByteString.h>
 +#include <AK/Function.h>
 +#include <AK/HashMap.h>
++#include <AK/Vector.h>
 +
 +#include <UI/Haiku/Messages.h>
 +
@@ -1516,7 +1733,10 @@ index 0000000000..a15d621f71
 +namespace Ladybird {
 +
 +class CrashOverlay;
++class LoadProgressView;
 +class PageView;
++class SecurityButton;
++class SuggestionWindow;
 +class Tab;
 +class TabStrip;
 +class WindowModel;
@@ -1555,6 +1775,14 @@ index 0000000000..a15d621f71
 +    void activate_tab(u64 tab_id, bool activate_window);
 +    void apply_current_tab_state();
 +    void set_location_text(ByteString const&);
++    void update_security_indicator();
++    void open_site_info();
++    void focus_and_restore_location();
++    void location_text_edited();
++    void show_suggestions(BMessage const&);
++    void move_suggestion_selection(int direction);
++    void choose_suggestion(int row);
++    void close_suggestions();
 +    void clear_file_picker();
 +    void show_select_dropdown(u64 tab_id, BMessage const& request);
 +    void show_context_menu(BMessage const&);
@@ -1574,6 +1802,11 @@ index 0000000000..a15d621f71
 +    BButton* m_new_tab_button { nullptr };
 +    BTextControl* m_location { nullptr };
 +    BString m_last_location_text; // what set_location_text() last put in the field; anything else is the user's
++    SecurityButton* m_security_button { nullptr }; // scheme indicator at the left of the location field
++    LoadProgressView* m_progress { nullptr };      // indeterminate load line under the toolbar
++    SuggestionWindow* m_suggestions { nullptr };   // omnibox dropdown (own looper); created lazily
++    u64 m_omni_token { 0 };                        // bumped on each keystroke; echoed by autocomplete results
++    Vector<ByteString> m_suggestion_nav;           // the navigate text for each visible suggestion row
 +    BCardLayout* m_pages { nullptr };
 +    BView* m_chrome { nullptr };   // tab strip + toolbar; hidden as a unit while a page is fullscreen
 +    bool m_fullscreen { false };
@@ -1598,10 +1831,10 @@ index 0000000000..a15d621f71
 +}
 diff --git a/UI/Haiku/CMakeLists.txt b/UI/Haiku/CMakeLists.txt
 new file mode 100644
-index 0000000000..f44302fb5e
+index 00000000000..0a5acc21b6e
 --- /dev/null
 +++ b/UI/Haiku/CMakeLists.txt
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,54 @@
 +# Native Haiku (DeBeOS) chrome for Ladybird.
 +#
 +# Threading model, which every file here follows (see Application.h):
@@ -1614,6 +1847,9 @@ index 0000000000..f44302fb5e
 +    Application.cpp
 +    BrowserWindow.cpp
 +    CrashOverlay.cpp
++    LoadProgressView.cpp
++    SecurityButton.cpp
++    SuggestionWindow.cpp
 +    Dialogs.cpp
 +    GeolocationProviderHaiku.cpp
 +    KeyMapping.cpp
@@ -1653,9 +1889,121 @@ index 0000000000..f44302fb5e
 +    COMMAND "${HAIKU_XRES_EXECUTABLE}" -o "$<TARGET_FILE:ladybird>" "${ladybird_haiku_rsrc}"
 +    VERBATIM
 +)
+diff --git a/UI/Haiku/CrashOverlay.cpp b/UI/Haiku/CrashOverlay.cpp
+new file mode 100644
+index 00000000000..67a528d3677
+--- /dev/null
++++ b/UI/Haiku/CrashOverlay.cpp
+@@ -0,0 +1,65 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/CrashOverlay.h>
++
++#include <Button.h>
++#include <Font.h>
++#include <LayoutBuilder.h>
++#include <StringView.h>
++
++namespace Ladybird {
++
++CrashOverlay::CrashOverlay(BMessage* reload_message)
++    : BView("crash overlay", B_WILL_DRAW | B_FRAME_EVENTS)
++{
++    // Opaque panel colour: the crashed tab's last web frame stays in the backing store underneath, so the overlay
++    // has to cover it rather than compositing over it.
++    SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
++
++    auto* heading = new BStringView("heading", "This page has crashed.");
++    BFont heading_font(be_bold_font);
++    heading_font.SetSize(heading_font.Size() * 1.4f);
++    heading->SetFont(&heading_font);
++    heading->SetAlignment(B_ALIGN_CENTER);
++
++    m_url_label = new BStringView("url", "");
++    m_url_label->SetAlignment(B_ALIGN_CENTER);
++    m_url_label->SetHighUIColor(B_PANEL_TEXT_COLOR, B_DISABLED_LABEL_TINT);
++
++    auto* message = new BStringView("message", "You can reload it to try again.");
++    message->SetAlignment(B_ALIGN_CENTER);
++
++    m_reload_button = new BButton("reload", "Reload", reload_message);
++
++    // Centred both ways: glue on every side of a fixed centre column.
++    BLayoutBuilder::Group<>(this, B_VERTICAL)
++        .SetInsets(B_USE_WINDOW_SPACING)
++        .AddGlue()
++        .AddGroup(B_HORIZONTAL)
++            .AddGlue()
++            .AddGroup(B_VERTICAL, B_USE_SMALL_SPACING)
++                .Add(heading)
++                .Add(m_url_label)
++                .Add(message)
++                .AddStrut(B_USE_DEFAULT_SPACING)
++                .AddGroup(B_HORIZONTAL)
++                    .AddGlue()
++                    .Add(m_reload_button)
++                    .AddGlue()
++                .End()
++            .End()
++            .AddGlue()
++        .End()
++        .AddGlue();
++}
++
++void CrashOverlay::set_failed_url(char const* url)
++{
++    m_url_label->SetText(url != nullptr ? url : "");
++}
++
++}
+diff --git a/UI/Haiku/CrashOverlay.h b/UI/Haiku/CrashOverlay.h
+new file mode 100644
+index 00000000000..69d4cbf7e83
+--- /dev/null
++++ b/UI/Haiku/CrashOverlay.h
+@@ -0,0 +1,35 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <View.h>
++
++class BButton;
++class BMessage;
++class BStringView;
++
++namespace Ladybird {
++
++// The crash screen shown over a tab whose WebContent process has died. [W] only: a plain BView the window parents
++// to the crashed tab's PageView and sizes to it, so it hides the abandoned last frame. In the non-headless path
++// LibWebView draws no crash page of its own; it abandons the page and reports the state through
++// on_crash_overlay_state_change (ViewImplementation.cpp set_crash_state), so the chrome owns the overlay, the way
++// UI/Qt's WebContentView does. The Reload button posts kMsgReloadOrStop to the window, whose handler reloads the
++// current tab -- ViewImplementation::reload() retries the navigation the crash cut short.
++class CrashOverlay final : public BView {
++public:
++    // reload_message is posted to the window when Reload is pressed; the BButton takes ownership of it.
++    explicit CrashOverlay(BMessage* reload_message);
++
++    void set_failed_url(char const* url);
++
++private:
++    BStringView* m_url_label { nullptr };
++    BButton* m_reload_button { nullptr };
++};
++
++}
 diff --git a/UI/Haiku/Dialogs.cpp b/UI/Haiku/Dialogs.cpp
 new file mode 100644
-index 0000000000..3b65d4bcc6
+index 00000000000..3b65d4bcc69
 --- /dev/null
 +++ b/UI/Haiku/Dialogs.cpp
 @@ -0,0 +1,363 @@
@@ -2024,7 +2372,7 @@ index 0000000000..3b65d4bcc6
 +}
 diff --git a/UI/Haiku/Dialogs.h b/UI/Haiku/Dialogs.h
 new file mode 100644
-index 0000000000..37c91f19a4
+index 00000000000..37c91f19a42
 --- /dev/null
 +++ b/UI/Haiku/Dialogs.h
 @@ -0,0 +1,39 @@
@@ -2067,9 +2415,194 @@ index 0000000000..37c91f19a4
 +FilePicker show_file_picker(BMessenger target, BMessage const& request);
 +
 +}
+diff --git a/UI/Haiku/GeolocationProviderHaiku.cpp b/UI/Haiku/GeolocationProviderHaiku.cpp
+new file mode 100644
+index 00000000000..b0bcbad05eb
+--- /dev/null
++++ b/UI/Haiku/GeolocationProviderHaiku.cpp
+@@ -0,0 +1,112 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/Application.h>
++#include <UI/Haiku/Dialogs.h>
++#include <UI/Haiku/GeolocationProviderHaiku.h>
++
++#include <Application.h>
++
++namespace Ladybird {
++
++GeolocationProviderHaiku* GeolocationProviderHaiku::s_instance = nullptr;
++
++ErrorOr<NonnullOwnPtr<GeolocationProviderHaiku>> GeolocationProviderHaiku::create()
++{
++    return adopt_own(*new GeolocationProviderHaiku);
++}
++
++GeolocationProviderHaiku::GeolocationProviderHaiku()
++{
++    s_instance = this;
++}
++
++GeolocationProviderHaiku::~GeolocationProviderHaiku()
++{
++    if (s_instance == this)
++        s_instance = nullptr;
++}
++
++// Put an allow/deny prompt on screen and remember the request until the user answers. The BAlert replies to the
++// BApplication (be_app), which routes the answer back here on the Core thread via resolve().
++u64 GeolocationProviderHaiku::begin_prompt(SuccessCallback on_success, ErrorCallback on_error)
++{
++    VERIFY(Application::is_core_thread());
++    auto id = m_next_id++;
++    auto panel = show_geolocation(BMessenger(be_app), 0, id, "", "A site wants to use your location.");
++    m_requests.set(id, Request { move(on_success), move(on_error), panel });
++    return id;
++}
++
++ErrorOr<GeolocationProviderHaiku::RequestId, Core::GeolocationError> GeolocationProviderHaiku::request_current_position(SuccessCallback on_success, ErrorCallback on_error)
++{
++    return begin_prompt(move(on_success), move(on_error));
++}
++
++ErrorOr<GeolocationProviderHaiku::WatchId, Core::GeolocationError> GeolocationProviderHaiku::start_watching_position(SuccessCallback on_success, ErrorCallback on_error)
++{
++    // Haiku serves no position updates, so a watch resolves once from the prompt and then holds; stop_watching_position
++    // takes any still-open prompt down.
++    return begin_prompt(move(on_success), move(on_error));
++}
++
++void GeolocationProviderHaiku::cancel_current_position_request(RequestId id)
++{
++    dismiss(id);
++}
++
++void GeolocationProviderHaiku::stop_watching_position(WatchId id)
++{
++    dismiss(id);
++}
++
++// The page withdrew the request: forget it and take any open prompt down. No callback is invoked -- nothing is waiting.
++void GeolocationProviderHaiku::dismiss(u64 id)
++{
++    VERIFY(Application::is_core_thread());
++    auto request = m_requests.take(id);
++    if (!request.has_value())
++        return;
++    if (request->panel.IsValid())
++        request->panel.SendMessage(B_QUIT_REQUESTED);
++}
++
++void GeolocationProviderHaiku::resolve(u64 id, bool allowed)
++{
++    VERIFY(Application::is_core_thread());
++    auto request = m_requests.take(id);
++    if (!request.has_value())
++        return;
++
++    if (!allowed) {
++        request->on_error(Core::GeolocationError { Core::GeolocationError::Type::PermissionDenied, "The user denied permission to use your location"_string });
++        return;
++    }
++
++    // Permission granted. Haiku has no location sensor, and the engine's native-provider success path discards the
++    // coordinates a provider returns (LibWeb Geolocation.cpp acquire_position_from_page, upstream FIXME), so there is
++    // no real position to deliver -- report it cleanly rather than inventing one.
++    request->on_error(Core::GeolocationError { Core::GeolocationError::Type::PositionUnavailable, "No location source is available on this system"_string });
++}
++
++static ErrorOr<NonnullOwnPtr<Core::GeolocationProvider>> create_geolocation_provider_haiku()
++{
++    return GeolocationProviderHaiku::create();
++}
++
++static bool is_haiku_geolocation_available()
++{
++    // There is no sensor, but the native consent prompt makes geolocation usable, so the feature is offered rather than
++    // hidden. Without this, WebView::Settings forces geolocation off and every request is denied unseen.
++    return true;
++}
++
++void install_haiku_geolocation_provider()
++{
++    Core::GeolocationProvider::set_provider_functions(create_geolocation_provider_haiku, is_haiku_geolocation_available);
++}
++
++}
+diff --git a/UI/Haiku/GeolocationProviderHaiku.h b/UI/Haiku/GeolocationProviderHaiku.h
+new file mode 100644
+index 00000000000..f75875c77a4
+--- /dev/null
++++ b/UI/Haiku/GeolocationProviderHaiku.h
+@@ -0,0 +1,61 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/HashMap.h>
++#include <AK/NonnullOwnPtr.h>
++#include <LibCore/GeolocationProvider.h>
++
++#include <Messenger.h>
++
++namespace Ladybird {
++
++// Geolocation for the native Haiku chrome. Haiku has no system location service, so this provider does not read a
++// sensor: it reports itself available (so WebView::Settings can enable geolocation at all -- Settings gates the
++// feature on Core::GeolocationProvider::is_available()), gathers the user's consent through a native allow/deny
++// BAlert, and then answers POSITION_UNAVAILABLE on allow (there is no location source) or PERMISSION_DENIED on deny.
++// Mirrors the per-UI provider pattern of UI/Qt/GeolocationProviderQt.
++//
++// Threading: request/cancel run on the Core thread (WebView::Application calls the provider there). The BAlert is
++// asynchronous and replies to the BApplication, which hands the answer back to the Core thread through
++// Application::post_to_core before resolve() invokes the stored callbacks.
++class GeolocationProviderHaiku final : public Core::GeolocationProvider {
++public:
++    AK_ALLOC_WITH_KMALLOC;
++
++    static ErrorOr<NonnullOwnPtr<GeolocationProviderHaiku>> create();
++    GeolocationProviderHaiku();
++    virtual ~GeolocationProviderHaiku() override;
++
++    virtual ErrorOr<RequestId, Core::GeolocationError> request_current_position(SuccessCallback, ErrorCallback) override;
++    virtual void cancel_current_position_request(RequestId) override;
++    virtual ErrorOr<WatchId, Core::GeolocationError> start_watching_position(SuccessCallback, ErrorCallback) override;
++    virtual void stop_watching_position(WatchId) override;
++
++    // The BApplication posts the prompt's answer here through Application::post_to_core, so it runs on the Core thread.
++    void resolve(u64 id, bool allowed);
++
++    // Set to the live provider for the BApplication reply handler to reach; cleared on destruction.
++    static GeolocationProviderHaiku* s_instance;
++
++private:
++    struct Request {
++        SuccessCallback on_success;
++        ErrorCallback on_error;
++        BMessenger panel; // the open BAlert, so a cancel can take it down
++    };
++
++    u64 begin_prompt(SuccessCallback, ErrorCallback);
++    void dismiss(u64 id);
++
++    HashMap<u64, Request> m_requests;
++    u64 m_next_id { 1 };
++};
++
++void install_haiku_geolocation_provider();
++
++}
 diff --git a/UI/Haiku/KeyMapping.cpp b/UI/Haiku/KeyMapping.cpp
 new file mode 100644
-index 0000000..bb7672e
+index 00000000000..bb7672eb8a5
 --- /dev/null
 +++ b/UI/Haiku/KeyMapping.cpp
 @@ -0,0 +1,183 @@
@@ -2258,7 +2791,7 @@ index 0000000..bb7672e
 +}
 diff --git a/UI/Haiku/KeyMapping.h b/UI/Haiku/KeyMapping.h
 new file mode 100644
-index 0000000..b97bda5
+index 00000000000..b97bda52229
 --- /dev/null
 +++ b/UI/Haiku/KeyMapping.h
 @@ -0,0 +1,47 @@
@@ -2311,7 +2844,7 @@ index 0000000..b97bda5
 +}
 diff --git a/UI/Haiku/Ladybird.rdef b/UI/Haiku/Ladybird.rdef
 new file mode 100644
-index 0000000..0da057d
+index 00000000000..7d560906ec4
 --- /dev/null
 +++ b/UI/Haiku/Ladybird.rdef
 @@ -0,0 +1,62 @@
@@ -2377,13 +2910,193 @@ index 0000000..0da057d
 +	$"BA3CBBD1BA6DBB70BAB7BB3CBB1BBB3CBB97BB70BC26BBD1BCC8BC61BD78BD15"
 +	$"BE34BDE8BEF8BECF030A000100000A010101000A020102100117822204"
 +};
-
+diff --git a/UI/Haiku/LoadProgressView.cpp b/UI/Haiku/LoadProgressView.cpp
+new file mode 100644
+index 00000000000..fb7f30758e7
+--- /dev/null
++++ b/UI/Haiku/LoadProgressView.cpp
+@@ -0,0 +1,125 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/LoadProgressView.h>
++#include <UI/Haiku/Messages.h>
++
++#include <MessageRunner.h>
++#include <Messenger.h>
++#include <Window.h>
++
++namespace Ladybird {
++
++static constexpr float kBarHeight = 3;
++static constexpr bigtime_t kTickInterval = 40000; // 40 ms
++static constexpr float kPhaseStep = 0.03f;
++
++LoadProgressView::LoadProgressView()
++    : BView("load progress", B_WILL_DRAW | B_FRAME_EVENTS)
++{
++}
++
++LoadProgressView::~LoadProgressView()
++{
++    delete m_runner;
++}
++
++void LoadProgressView::AttachedToWindow()
++{
++    SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
++    if (m_loading)
++        start_animation();
++}
++
++void LoadProgressView::DetachedFromWindow()
++{
++    stop_animation();
++}
++
++void LoadProgressView::set_loading(bool loading)
++{
++    if (m_loading == loading)
++        return;
++    m_loading = loading;
++    if (m_loading) {
++        m_phase = 0;
++        start_animation();
++    } else {
++        stop_animation();
++    }
++    Invalidate();
++}
++
++void LoadProgressView::start_animation()
++{
++    if (m_runner != nullptr || Window() == nullptr)
++        return;
++    m_runner = new BMessageRunner(BMessenger(this), new BMessage(kMsgProgressTick), kTickInterval);
++}
++
++void LoadProgressView::stop_animation()
++{
++    delete m_runner;
++    m_runner = nullptr;
++}
++
++void LoadProgressView::MessageReceived(BMessage* message)
++{
++    if (message->what == kMsgProgressTick) {
++        m_phase += kPhaseStep;
++        if (m_phase > 1.0f)
++            m_phase -= 1.0f;
++        Invalidate();
++        return;
++    }
++    BView::MessageReceived(message);
++}
++
++void LoadProgressView::Draw(BRect)
++{
++    BRect bounds = Bounds();
++    // Idle: blend into the chrome so the line disappears.
++    if (!m_loading) {
++        SetHighColor(ViewColor());
++        FillRect(bounds);
++        return;
++    }
++
++    SetHighColor(tint_color(ui_color(B_PANEL_BACKGROUND_COLOR), B_DARKEN_1_TINT));
++    FillRect(bounds);
++
++    // A highlighted segment ~35% of the width sweeps left to right and wraps.
++    float width = bounds.Width();
++    float segment = width * 0.35f;
++    float start = m_phase * (width + segment) - segment;
++
++    rgb_color accent = ui_color(B_CONTROL_HIGHLIGHT_COLOR);
++    SetHighColor(accent);
++    BRect fill(bounds.left + start, bounds.top, bounds.left + start + segment, bounds.bottom);
++    if (fill.left < bounds.left)
++        fill.left = bounds.left;
++    if (fill.right > bounds.right)
++        fill.right = bounds.right;
++    if (fill.right > fill.left)
++        FillRect(fill);
++}
++
++BSize LoadProgressView::MinSize()
++{
++    return BSize(0, kBarHeight);
++}
++
++BSize LoadProgressView::MaxSize()
++{
++    return BSize(B_SIZE_UNLIMITED, kBarHeight);
++}
++
++BSize LoadProgressView::PreferredSize()
++{
++    return BSize(B_SIZE_UNLIMITED, kBarHeight);
++}
++
++}
+diff --git a/UI/Haiku/LoadProgressView.h b/UI/Haiku/LoadProgressView.h
+new file mode 100644
+index 00000000000..ff875ac23ca
+--- /dev/null
++++ b/UI/Haiku/LoadProgressView.h
+@@ -0,0 +1,44 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <Size.h>
++#include <View.h>
++
++class BMessageRunner;
++
++namespace Ladybird {
++
++// A thin load-progress line under the toolbar (issue #7). LibWebView reports loading as a boolean
++// (ViewImplementation::is_loading(); on_load_start / on_load_finish) and exposes no byte-level progress,
++// so this is an indeterminate animation: a highlighted segment sweeps across while a page loads and the
++// line clears when loading ends. Driven by a BMessageRunner tick on the window thread.
++class LoadProgressView final : public BView {
++public:
++    LoadProgressView();
++    virtual ~LoadProgressView() override;
++
++    void set_loading(bool);
++
++    virtual void AttachedToWindow() override;
++    virtual void DetachedFromWindow() override;
++    virtual void Draw(BRect update_rect) override;
++    virtual void MessageReceived(BMessage*) override;
++    virtual BSize MinSize() override;
++    virtual BSize MaxSize() override;
++    virtual BSize PreferredSize() override;
++
++private:
++    void start_animation();
++    void stop_animation();
++
++    bool m_loading { false };
++    float m_phase { 0 }; // 0..1 sweep position
++    BMessageRunner* m_runner { nullptr };
++};
++
++}
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 0000000000..cea53ef4a1
+index 00000000000..80658d04e7b
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,121 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2493,12 +3206,21 @@ index 0000000000..cea53ef4a1
 +    kMsgCmdNewPrivateWindow = four_cc('l', 'b', 'm', 'I'),
 +    kMsgCmdSiteInfo = four_cc('l', 'b', 'm', 'i'),
 +    kMsgCmdAbout = four_cc('l', 'b', 'm', 'A'),
++
++    // Omnibox suggestions, security indicator and load progress (issue #7 P2, track 'o'). Private codes;
++    // 'o' is this track's namespace byte (coordination rule 2).
++    kMsgLocationEdited = four_cc('l', 'b', 'o', 'e'),   // BTextControl modification: the typed location text changed
++    kMsgOmniSuggestions = four_cc('l', 'b', 'o', 's'),  // Core -> window: "token" u64, "final" bool, repeated "nav"/"disp"/"sub" strings, "src" int32
++    kMsgOmniChosen = four_cc('l', 'b', 'o', 'c'),       // suggestion window -> window: "row" int32 (-1 none)
++    kMsgOmniStep = four_cc('l', 'b', 'o', 'm'),         // location filter -> window: "dir" int32 (+1 down / -1 up)
++    kMsgOmniDismiss = four_cc('l', 'b', 'o', 'x'),      // location filter -> window: Escape (close dropdown, else restore URL)
++    kMsgProgressTick = four_cc('l', 'b', 'o', 't'),     // LoadProgressView self-tick (animation)
 +};
 +
 +}
 diff --git a/UI/Haiku/PageView.cpp b/UI/Haiku/PageView.cpp
 new file mode 100644
-index 0000000..dabdec7
+index 00000000000..dabdec78788
 --- /dev/null
 +++ b/UI/Haiku/PageView.cpp
 @@ -0,0 +1,444 @@
@@ -2948,7 +3670,7 @@ index 0000000..dabdec7
 +}
 diff --git a/UI/Haiku/PageView.h b/UI/Haiku/PageView.h
 new file mode 100644
-index 0000000..4a206a2
+index 00000000000..4a206a2ca32
 --- /dev/null
 +++ b/UI/Haiku/PageView.h
 @@ -0,0 +1,67 @@
@@ -3021,7 +3743,7 @@ index 0000000..4a206a2
 +}
 diff --git a/UI/Haiku/PresentSurface.h b/UI/Haiku/PresentSurface.h
 new file mode 100644
-index 0000000..c5a21e5
+index 00000000000..c5a21e57393
 --- /dev/null
 +++ b/UI/Haiku/PresentSurface.h
 @@ -0,0 +1,58 @@
@@ -3083,12 +3805,515 @@ index 0000000..c5a21e5
 +};
 +
 +}
+diff --git a/UI/Haiku/SecurityButton.cpp b/UI/Haiku/SecurityButton.cpp
+new file mode 100644
+index 00000000000..466a2a9f748
+--- /dev/null
++++ b/UI/Haiku/SecurityButton.cpp
+@@ -0,0 +1,157 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/SecurityButton.h>
++
++#include <AK/StringView.h>
++
++#include <ControlLook.h>
++#include <Message.h>
++#include <Window.h>
++
++namespace Ladybird {
++
++SecurityScheme security_scheme_for_url(ByteString const& url)
++{
++    if (url.starts_with("https:"sv))
++        return SecurityScheme::Https;
++    if (url.starts_with("http:"sv))
++        return SecurityScheme::Http;
++    if (url.starts_with("file:"sv))
++        return SecurityScheme::File;
++    if (url.starts_with("about:"sv))
++        return SecurityScheme::About;
++    return SecurityScheme::Other;
++}
++
++static char const* tooltip_for(SecurityScheme scheme)
++{
++    switch (scheme) {
++    case SecurityScheme::Https:
++        return "Connection is secure (HTTPS)";
++    case SecurityScheme::Http:
++        return "Connection is not secure (HTTP)";
++    case SecurityScheme::File:
++        return "Local file";
++    case SecurityScheme::About:
++        return "Ladybird internal page";
++    case SecurityScheme::Other:
++        return "Site information";
++    }
++    return "Site information";
++}
++
++SecurityButton::SecurityButton(BMessage* message)
++    : BView("security", B_WILL_DRAW)
++    , m_message(message)
++{
++    SetToolTip(tooltip_for(m_scheme));
++}
++
++SecurityButton::~SecurityButton()
++{
++    delete m_message;
++}
++
++void SecurityButton::AttachedToWindow()
++{
++    SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
++}
++
++void SecurityButton::set_scheme(SecurityScheme scheme)
++{
++    if (m_scheme == scheme)
++        return;
++    m_scheme = scheme;
++    SetToolTip(tooltip_for(m_scheme));
++    Invalidate();
++}
++
++void SecurityButton::GetPreferredSize(float* width, float* height)
++{
++    if (width != nullptr)
++        *width = 22;
++    if (height != nullptr)
++        *height = 22;
++}
++
++// The marks are drawn with filled/stroked rectangles and straight lines only -- the squared padlock reads
++// clearly at 18 px and uses the most portable app_server primitives.
++void SecurityButton::draw_padlock(BPoint center, bool closed, rgb_color color)
++{
++    SetHighColor(color);
++
++    // Body: a filled rectangle.
++    BRect body(center.x - 5, center.y - 1, center.x + 5, center.y + 8);
++    FillRect(body);
++
++    // Shackle: a squared arch of three lines above the body. Open shifts and shortens the right leg.
++    SetPenSize(2.0f);
++    float left = center.x - 3;
++    float right = closed ? center.x + 3 : center.x + 5;
++    float top = center.y - 6;
++    StrokeLine(BPoint(left, center.y - 1), BPoint(left, top)); // left leg
++    StrokeLine(BPoint(left, top), BPoint(right, top));         // top
++    StrokeLine(BPoint(right, top), BPoint(right, closed ? center.y - 1 : center.y - 3)); // right leg
++    SetPenSize(1.0f);
++
++    // Keyhole punched in the view color.
++    SetHighColor(ViewColor());
++    FillRect(BRect(center.x - 1, center.y + 2, center.x + 1, center.y + 6));
++}
++
++void SecurityButton::draw_document(BPoint center, rgb_color color)
++{
++    SetHighColor(color);
++    BRect page(center.x - 4, center.y - 6, center.x + 4, center.y + 6);
++    StrokeRect(page);
++    for (int i = 0; i < 3; ++i) {
++        float y = center.y - 3 + i * 3;
++        StrokeLine(BPoint(center.x - 2, y), BPoint(center.x + 2, y));
++    }
++}
++
++void SecurityButton::draw_info(BPoint center, rgb_color color)
++{
++    SetHighColor(color);
++    // A lowercase "i": dot plus stem, from two filled rectangles.
++    FillRect(BRect(center.x - 1, center.y - 5, center.x + 1, center.y - 3)); // dot
++    FillRect(BRect(center.x - 1, center.y - 1, center.x + 1, center.y + 6)); // stem
++}
++
++void SecurityButton::Draw(BRect)
++{
++    SetDrawingMode(B_OP_OVER);
++    BPoint center = Bounds().LeftTop() + BPoint(Bounds().Width() / 2, Bounds().Height() / 2);
++
++    rgb_color secure = make_color(0, 150, 60);
++    rgb_color insecure = make_color(200, 110, 0);
++    rgb_color neutral = ui_color(B_PANEL_TEXT_COLOR);
++
++    switch (m_scheme) {
++    case SecurityScheme::Https:
++        draw_padlock(center, true, secure);
++        break;
++    case SecurityScheme::Http:
++        draw_padlock(center, false, insecure);
++        break;
++    case SecurityScheme::File:
++        draw_document(center, neutral);
++        break;
++    case SecurityScheme::About:
++    case SecurityScheme::Other:
++        draw_info(center, neutral);
++        break;
++    }
++}
++
++void SecurityButton::MouseDown(BPoint)
++{
++    if (m_message != nullptr && Window() != nullptr)
++        Window()->PostMessage(m_message, Window());
++}
++
++}
+diff --git a/UI/Haiku/SecurityButton.h b/UI/Haiku/SecurityButton.h
+new file mode 100644
+index 00000000000..4ef8938584b
+--- /dev/null
++++ b/UI/Haiku/SecurityButton.h
+@@ -0,0 +1,55 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/ByteString.h>
++
++#include <View.h>
++
++class BMessage;
++
++namespace Ladybird {
++
++// The scheme of the page the security indicator reflects. Mapped from the tab's URL by the window.
++enum class SecurityScheme : uint8 {
++    Https, // encrypted transport: closed padlock
++    Http,  // cleartext: open padlock, "not secure"
++    File,  // local file: document glyph
++    About, // chrome page (about:): info glyph
++    Other, // data:, blob:, unknown: info glyph
++};
++
++SecurityScheme security_scheme_for_url(ByteString const& url);
++
++// A small clickable indicator drawn at the left of the location field (issue #7). It is font-free -- the toolbar
++// already avoids glyphs Noto Sans lacks -- so the padlock/document/info marks are vector-drawn here. A click posts
++// the window the message it was given (kMsgCmdSiteInfo), which opens the site-info panel.
++class SecurityButton final : public BView {
++public:
++    AK_ALLOC_WITH_KMALLOC;
++
++    explicit SecurityButton(BMessage* message); // takes ownership of message
++    virtual ~SecurityButton() override;
++
++    void set_scheme(SecurityScheme);
++    SecurityScheme scheme() const { return m_scheme; }
++
++    virtual void AttachedToWindow() override;
++    virtual void Draw(BRect update_rect) override;
++    virtual void MouseDown(BPoint where) override;
++    virtual void GetPreferredSize(float* width, float* height) override;
++
++private:
++    void draw_padlock(BPoint center, bool closed, rgb_color color);
++    void draw_document(BPoint center, rgb_color color);
++    void draw_info(BPoint center, rgb_color color);
++
++    SecurityScheme m_scheme { SecurityScheme::Other };
++    BMessage* m_message { nullptr };
++};
++
++}
+diff --git a/UI/Haiku/SuggestionWindow.cpp b/UI/Haiku/SuggestionWindow.cpp
+new file mode 100644
+index 00000000000..a73e1386cbd
+--- /dev/null
++++ b/UI/Haiku/SuggestionWindow.cpp
+@@ -0,0 +1,220 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/Messages.h>
++#include <UI/Haiku/SuggestionWindow.h>
++
++#include <ControlLook.h>
++#include <Font.h>
++#include <LayoutBuilder.h>
++#include <ListItem.h>
++#include <ListView.h>
++#include <Message.h>
++#include <ScrollView.h>
++
++namespace Ladybird {
++
++static constexpr float kRowPadding = 4;
++static constexpr int kMaxVisibleRows = 8;
++
++// One suggestion row: a primary line (the URL or search text) and an optional dimmed secondary line
++// (for example "Search with DuckDuckGo", or a page title).
++class SuggestionItem final : public BListItem {
++public:
++    AK_ALLOC_WITH_KMALLOC;
++
++    SuggestionItem(BString primary, BString secondary)
++        : m_primary(move(primary))
++        , m_secondary(move(secondary))
++    {
++    }
++
++    virtual void Update(BView* owner, BFont const* font) override
++    {
++        BListItem::Update(owner, font);
++        font_height fh;
++        font->GetHeight(&fh);
++        m_line_height = fh.ascent + fh.descent + fh.leading;
++        float lines = m_secondary.IsEmpty() ? 1 : 2;
++        SetHeight(m_line_height * lines + kRowPadding * 2);
++    }
++
++    virtual void DrawItem(BView* owner, BRect frame, bool) override
++    {
++        rgb_color text = ui_color(B_LIST_ITEM_TEXT_COLOR);
++        if (IsSelected()) {
++            owner->SetHighColor(ui_color(B_LIST_SELECTED_BACKGROUND_COLOR));
++            owner->FillRect(frame);
++            text = ui_color(B_LIST_SELECTED_ITEM_TEXT_COLOR);
++        } else {
++            owner->SetHighColor(ui_color(B_LIST_BACKGROUND_COLOR));
++            owner->FillRect(frame);
++        }
++
++        font_height fh;
++        owner->GetFontHeight(&fh);
++        float baseline = frame.top + kRowPadding + fh.ascent;
++
++        owner->SetHighColor(text);
++        owner->SetDrawingMode(B_OP_OVER);
++        owner->DrawString(m_primary.String(), BPoint(frame.left + kRowPadding + 2, baseline));
++
++        if (!m_secondary.IsEmpty()) {
++            rgb_color dim = text;
++            dim.alpha = 150;
++            owner->SetHighColor(dim);
++            owner->DrawString(m_secondary.String(), BPoint(frame.left + kRowPadding + 2, baseline + m_line_height));
++        }
++    }
++
++private:
++    BString m_primary;
++    BString m_secondary;
++    float m_line_height { 0 };
++};
++
++// Choose a row on a single click, as a browser omnibox does (BListView invokes on double-click by default).
++class SuggestionListView final : public BListView {
++public:
++    AK_ALLOC_WITH_KMALLOC;
++
++    explicit SuggestionListView(char const* name)
++        : BListView(name, B_SINGLE_SELECTION_LIST)
++    {
++    }
++
++    virtual void MouseDown(BPoint where) override
++    {
++        int32 index = IndexOf(where);
++        if (index < 0)
++            return;
++        Select(index);
++        Invoke();
++    }
++};
++
++SuggestionWindow::SuggestionWindow(BMessenger target)
++    : BWindow(BRect(-2000, -2000, -1900, -1900), "suggestions",
++          B_NO_BORDER_WINDOW_LOOK, B_FLOATING_APP_WINDOW_FEEL,
++          B_AVOID_FOCUS | B_AVOID_FRONT | B_NOT_MOVABLE | B_NOT_RESIZABLE | B_NOT_CLOSABLE | B_NOT_ZOOMABLE | B_NOT_MINIMIZABLE | B_AUTO_UPDATE_SIZE_LIMITS)
++    , m_target(target)
++{
++    m_list = new SuggestionListView("suggestions");
++    m_list->SetInvocationMessage(new BMessage(kMsgOmniChosen));
++    m_list->SetTarget(this);
++
++    auto* scroll = new BScrollView("scroll", m_list, 0, false, true, B_PLAIN_BORDER);
++    BLayoutBuilder::Group<>(this, B_VERTICAL, 0).Add(scroll);
++
++    Run();  // start the looper; the off-screen frame above keeps it invisible
++    Hide(); // Hide() locks the looper itself
++}
++
++void SuggestionWindow::update(Vector<BString> const& disps, Vector<BString> const& subs, BRect screen_frame)
++{
++    if (!LockLooper())
++        return;
++
++    while (BListItem* item = m_list->RemoveItem(static_cast<int32>(0)))
++        delete item;
++
++    for (size_t i = 0; i < disps.size(); ++i) {
++        BString sub = i < subs.size() ? subs[i] : BString();
++        m_list->AddItem(new SuggestionItem(disps[i], sub));
++    }
++
++    if (m_list->CountItems() == 0) {
++        if (!IsHidden())
++            Hide();
++        UnlockLooper();
++        return;
++    }
++
++    // Size to the rows (capped) and align the panel under the location field.
++    float height = 0;
++    int shown = 0;
++    for (int32 i = 0; i < m_list->CountItems() && shown < kMaxVisibleRows; ++i, ++shown)
++        height += m_list->ItemAt(i)->Height();
++    height += 4; // border
++
++    float width = screen_frame.Width();
++    ResizeTo(width, height);
++    MoveTo(screen_frame.left, screen_frame.bottom + 1);
++
++    if (IsHidden())
++        Show();
++
++    UnlockLooper();
++}
++
++void SuggestionWindow::close_panel()
++{
++    if (!LockLooper())
++        return;
++    if (!IsHidden())
++        Hide();
++    m_list->DeselectAll();
++    UnlockLooper();
++}
++
++void SuggestionWindow::move_selection(int direction)
++{
++    if (!LockLooper())
++        return;
++    int32 count = m_list->CountItems();
++    if (count > 0) {
++        int32 current = m_list->CurrentSelection(0);
++        int32 next;
++        if (current < 0)
++            next = direction > 0 ? 0 : count - 1;
++        else
++            next = (current + direction + count) % count;
++        m_list->Select(next);
++        m_list->ScrollToSelection();
++    }
++    UnlockLooper();
++}
++
++int32 SuggestionWindow::selected_row()
++{
++    if (!LockLooper())
++        return -1;
++    int32 row = m_list->CurrentSelection(0);
++    UnlockLooper();
++    return row;
++}
++
++int32 SuggestionWindow::row_count()
++{
++    if (!LockLooper())
++        return 0;
++    int32 count = m_list->CountItems();
++    UnlockLooper();
++    return count;
++}
++
++bool SuggestionWindow::is_showing()
++{
++    if (!LockLooper())
++        return false;
++    bool showing = !IsHidden();
++    UnlockLooper();
++    return showing;
++}
++
++void SuggestionWindow::MessageReceived(BMessage* message)
++{
++    if (message->what == kMsgOmniChosen) {
++        // The list was clicked/invoked: forward the chosen row to the owning window.
++        BMessage chosen(kMsgOmniChosen);
++        chosen.AddInt32("row", m_list->CurrentSelection(0));
++        m_target.SendMessage(&chosen);
++        return;
++    }
++    BWindow::MessageReceived(message);
++}
++
++}
+diff --git a/UI/Haiku/SuggestionWindow.h b/UI/Haiku/SuggestionWindow.h
+new file mode 100644
+index 00000000000..5ad596b624e
+--- /dev/null
++++ b/UI/Haiku/SuggestionWindow.h
+@@ -0,0 +1,47 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/Vector.h>
++
++#include <ListView.h>
++#include <String.h>
++#include <Window.h>
++
++class BListView;
++
++namespace Ladybird {
++
++// The omnibox suggestion dropdown (issue #7). A borderless floating window that never takes focus, so the
++// location field keeps the caret and keystrokes keep flowing while it is up (the same model BMenu uses for a
++// popup). It carries no logic of its own: the BrowserWindow fills it from WebView::Autocomplete results, moves
++// the highlight on Up/Down, and reads the pick on Enter or a click. A click posts kMsgOmniChosen (with "row")
++// back to the window that owns it.
++//
++// It runs on its own looper, so BrowserWindow reaches it only through the locking helpers below.
++class SuggestionWindow final : public BWindow {
++public:
++    explicit SuggestionWindow(BMessenger target);
++
++    // Replace the rows and show the panel at a screen rectangle (the location field's on-screen frame); an empty
++    // list hides it. disps are the primary lines, subs the dimmed secondary lines (either may be empty per row).
++    void update(Vector<BString> const& disps, Vector<BString> const& subs, BRect screen_frame);
++    void close_panel();
++
++    void move_selection(int direction); // +1 down, -1 up; wraps
++    int32 selected_row();               // -1 if none
++    int32 row_count();
++    bool is_showing();
++
++private:
++    virtual void MessageReceived(BMessage*) override;
++
++    BMessenger m_target;
++    BListView* m_list { nullptr };
++};
++
++}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000000..fab3b9f2ae
+index 00000000000..6db924abe00
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,631 @@
+@@ -0,0 +1,693 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -3144,6 +4369,7 @@ index 0000000000..fab3b9f2ae
 +Tab::~Tab()
 +{
 +    VERIFY(Application::is_core_thread());
++    delete m_autocomplete;
 +}
 +
 +void Tab::send(BMessage& message)
@@ -3470,6 +4696,7 @@ index 0000000000..fab3b9f2ae
 +{
 +    if (input.is_empty())
 +        return;
++    cancel_autocomplete();
 +    m_view->set_next_history_visit_transition(WebView::HistoryVisitTransition::Omnibox);
 +    // load_from_user_input already runs sanitize_url with the configured search engine (ViewImplementation.cpp:281-284),
 +    // so "news.ycombinator.com" becomes https://news.ycombinator.com/ with no Haiku-side parsing.
@@ -3719,13 +4946,73 @@ index 0000000000..fab3b9f2ae
 +    m_view->select_dropdown_closed(selected_id);
 +}
 +
++// Omnibox autocomplete (issue #7). WebView::Autocomplete fuses local history/bookmark matches with the configured
++// search engine's remote suggestions and delivers them through one callback; it lives on the Core thread like the
++// view. The window hands a monotonically increasing token with every keystroke and the result carries it back, so
++// a late delivery for text the user has moved past is dropped on both sides.
++void Tab::query_autocomplete(u64 token, String query)
++{
++    VERIFY(Application::is_core_thread());
++    m_autocomplete_token = token;
++
++    if (!m_autocomplete) {
++        m_autocomplete = new WebView::Autocomplete(WebView::IsPrivate::No);
++        m_autocomplete->on_autocomplete_query_complete = [this](WebView::AutocompleteQueryID id, Vector<WebView::AutocompleteSuggestion> suggestions, WebView::AutocompleteResultKind kind) {
++            if (id != m_autocomplete_token)
++                return;
++            publish_autocomplete(id, suggestions, kind == WebView::AutocompleteResultKind::Final);
++        };
++    }
++
++    if (query.bytes_as_string_view().trim_whitespace().is_empty()) {
++        m_autocomplete->cancel_pending_query();
++        BMessage message(kMsgOmniSuggestions);
++        message.AddUInt64("token", token);
++        message.AddBool("final", true);
++        send(message);
++        return;
++    }
++
++    m_autocomplete->query_autocomplete_engine(token, move(query), WebView::default_autocomplete_suggestion_limit);
++}
++
++void Tab::cancel_autocomplete()
++{
++    m_autocomplete_token = 0;
++    if (m_autocomplete)
++        m_autocomplete->cancel_pending_query();
++}
++
++void Tab::publish_autocomplete(u64 token, Vector<WebView::AutocompleteSuggestion> const& suggestions, bool final)
++{
++    BMessage message(kMsgOmniSuggestions);
++    message.AddUInt64("token", token);
++    message.AddBool("final", final);
++    for (auto const& suggestion : suggestions) {
++        auto navigate_text = suggestion.text.to_byte_string();
++        ByteString display = suggestion.source == WebView::AutocompleteSuggestionSource::Search
++            ? suggestion.text.to_byte_string()
++            : WebView::autocomplete_suggestion_display_text(suggestion).to_byte_string();
++        ByteString subtitle;
++        if (suggestion.subtitle.has_value())
++            subtitle = suggestion.subtitle->to_byte_string();
++        else if (suggestion.title.has_value() && suggestion.source != WebView::AutocompleteSuggestionSource::Search)
++            subtitle = suggestion.title->to_byte_string();
++        message.AddString("nav", navigate_text.characters());
++        message.AddString("disp", display.characters());
++        message.AddString("sub", subtitle.characters());
++        message.AddInt32("src", static_cast<int32>(suggestion.source));
++    }
++    send(message);
++}
++
 +}
 diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
 new file mode 100644
-index 0000000000..71fb83ab2c
+index 00000000000..168101961cf
 --- /dev/null
 +++ b/UI/Haiku/Tab.h
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,127 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -3742,6 +5029,9 @@ index 0000000000..71fb83ab2c
 +#include <LibWebView/Forward.h>
 +#include <UI/Haiku/WebViewBridge.h>
 +#include <UI/Haiku/Messages.h>
++
++#include <AK/OwnPtr.h>
++#include <LibWebView/Autocomplete.h>
 +
 +#include <LibGfx/Point.h>
 +#include <LibWebView/Menu.h>
@@ -3770,6 +5060,8 @@ index 0000000000..71fb83ab2c
 +    WebViewBridge const& view() const { return *m_view; }
 +
 +    void navigate_from_user_input(String const&); // the location field's Enter (Qt Tab.cpp:1295-1317, URL case)
++    void query_autocomplete(u64 token, String query); // the location field was edited; ask the engine for suggestions
++    void cancel_autocomplete();                        // the field lost focus or a navigation began
 +    void go_back();
 +    void go_forward();
 +    void reload_or_stop();
@@ -3816,6 +5108,7 @@ index 0000000000..71fb83ab2c
 +    void publish_navigation_state();
 +    void publish_loading_state();
 +    void publish_crash_state(bool active);
++    void publish_autocomplete(u64 token, Vector<WebView::AutocompleteSuggestion> const&, bool final);
 +    void discard_pending_dialog_after_crash();
 +    void show_dialog(DialogType, Utf16String const& message, Utf16String const& default_text = {});
 +    void resolve_pending_dialog(bool accepted);
@@ -3841,12 +5134,15 @@ index 0000000000..71fb83ab2c
 +
 +    u64 m_pending_color_picker_id { 0 };
 +    u64 m_next_color_picker_id { 1 };
++
++    WebView::Autocomplete* m_autocomplete { nullptr };
++    u64 m_autocomplete_token { 0 };
 +};
 +
 +}
 diff --git a/UI/Haiku/TabStrip.cpp b/UI/Haiku/TabStrip.cpp
 new file mode 100644
-index 0000000..2b86f12
+index 00000000000..2b86f12e862
 --- /dev/null
 +++ b/UI/Haiku/TabStrip.cpp
 @@ -0,0 +1,141 @@
@@ -3993,7 +5289,7 @@ index 0000000..2b86f12
 +}
 diff --git a/UI/Haiku/TabStrip.h b/UI/Haiku/TabStrip.h
 new file mode 100644
-index 0000000..e96bbb8
+index 00000000000..e96bbb827e7
 --- /dev/null
 +++ b/UI/Haiku/TabStrip.h
 @@ -0,0 +1,54 @@
@@ -4053,7 +5349,7 @@ index 0000000..e96bbb8
 +}
 diff --git a/UI/Haiku/WebViewBridge.cpp b/UI/Haiku/WebViewBridge.cpp
 new file mode 100644
-index 0000000..572af6a
+index 00000000000..572af6afea4
 --- /dev/null
 +++ b/UI/Haiku/WebViewBridge.cpp
 @@ -0,0 +1,328 @@
@@ -4387,7 +5683,7 @@ index 0000000..572af6a
 +}
 diff --git a/UI/Haiku/WebViewBridge.h b/UI/Haiku/WebViewBridge.h
 new file mode 100644
-index 0000000..ee9067c
+index 00000000000..ee9067c7613
 --- /dev/null
 +++ b/UI/Haiku/WebViewBridge.h
 @@ -0,0 +1,79 @@
@@ -4472,7 +5768,7 @@ index 0000000..ee9067c
 +}
 diff --git a/UI/Haiku/WindowModel.cpp b/UI/Haiku/WindowModel.cpp
 new file mode 100644
-index 0000000..df03588
+index 00000000000..df035882f89
 --- /dev/null
 +++ b/UI/Haiku/WindowModel.cpp
 @@ -0,0 +1,243 @@
@@ -4721,7 +6017,7 @@ index 0000000..df03588
 +}
 diff --git a/UI/Haiku/WindowModel.h b/UI/Haiku/WindowModel.h
 new file mode 100644
-index 0000000..ffb8521
+index 00000000000..ffb852174e6
 --- /dev/null
 +++ b/UI/Haiku/WindowModel.h
 @@ -0,0 +1,78 @@
@@ -4805,7 +6101,7 @@ index 0000000..ffb8521
 +}
 diff --git a/UI/Haiku/main.cpp b/UI/Haiku/main.cpp
 new file mode 100644
-index 0000000000..c027d3d085
+index 00000000000..c027d3d0853
 --- /dev/null
 +++ b/UI/Haiku/main.cpp
 @@ -0,0 +1,148 @@
@@ -4956,301 +6252,4 @@ index 0000000000..c027d3d085
 +    app = nullptr;
 +    reap_helpers(helper_pids);
 +    return result;
-+}
-diff --git a/UI/Haiku/CrashOverlay.cpp b/UI/Haiku/CrashOverlay.cpp
-new file mode 100644
-index 0000000000..67a528d367
---- /dev/null
-+++ b/UI/Haiku/CrashOverlay.cpp
-@@ -0,0 +1,65 @@
-+/*
-+ * Copyright (c) 2026, the DeBeOS developers
-+ *
-+ * SPDX-License-Identifier: BSD-2-Clause
-+ */
-+
-+#include <UI/Haiku/CrashOverlay.h>
-+
-+#include <Button.h>
-+#include <Font.h>
-+#include <LayoutBuilder.h>
-+#include <StringView.h>
-+
-+namespace Ladybird {
-+
-+CrashOverlay::CrashOverlay(BMessage* reload_message)
-+    : BView("crash overlay", B_WILL_DRAW | B_FRAME_EVENTS)
-+{
-+    // Opaque panel colour: the crashed tab's last web frame stays in the backing store underneath, so the overlay
-+    // has to cover it rather than compositing over it.
-+    SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
-+
-+    auto* heading = new BStringView("heading", "This page has crashed.");
-+    BFont heading_font(be_bold_font);
-+    heading_font.SetSize(heading_font.Size() * 1.4f);
-+    heading->SetFont(&heading_font);
-+    heading->SetAlignment(B_ALIGN_CENTER);
-+
-+    m_url_label = new BStringView("url", "");
-+    m_url_label->SetAlignment(B_ALIGN_CENTER);
-+    m_url_label->SetHighUIColor(B_PANEL_TEXT_COLOR, B_DISABLED_LABEL_TINT);
-+
-+    auto* message = new BStringView("message", "You can reload it to try again.");
-+    message->SetAlignment(B_ALIGN_CENTER);
-+
-+    m_reload_button = new BButton("reload", "Reload", reload_message);
-+
-+    // Centred both ways: glue on every side of a fixed centre column.
-+    BLayoutBuilder::Group<>(this, B_VERTICAL)
-+        .SetInsets(B_USE_WINDOW_SPACING)
-+        .AddGlue()
-+        .AddGroup(B_HORIZONTAL)
-+            .AddGlue()
-+            .AddGroup(B_VERTICAL, B_USE_SMALL_SPACING)
-+                .Add(heading)
-+                .Add(m_url_label)
-+                .Add(message)
-+                .AddStrut(B_USE_DEFAULT_SPACING)
-+                .AddGroup(B_HORIZONTAL)
-+                    .AddGlue()
-+                    .Add(m_reload_button)
-+                    .AddGlue()
-+                .End()
-+            .End()
-+            .AddGlue()
-+        .End()
-+        .AddGlue();
-+}
-+
-+void CrashOverlay::set_failed_url(char const* url)
-+{
-+    m_url_label->SetText(url != nullptr ? url : "");
-+}
-+
-+}
-diff --git a/UI/Haiku/CrashOverlay.h b/UI/Haiku/CrashOverlay.h
-new file mode 100644
-index 0000000000..69d4cbf7e8
---- /dev/null
-+++ b/UI/Haiku/CrashOverlay.h
-@@ -0,0 +1,35 @@
-+/*
-+ * Copyright (c) 2026, the DeBeOS developers
-+ *
-+ * SPDX-License-Identifier: BSD-2-Clause
-+ */
-+
-+#pragma once
-+
-+#include <View.h>
-+
-+class BButton;
-+class BMessage;
-+class BStringView;
-+
-+namespace Ladybird {
-+
-+// The crash screen shown over a tab whose WebContent process has died. [W] only: a plain BView the window parents
-+// to the crashed tab's PageView and sizes to it, so it hides the abandoned last frame. In the non-headless path
-+// LibWebView draws no crash page of its own; it abandons the page and reports the state through
-+// on_crash_overlay_state_change (ViewImplementation.cpp set_crash_state), so the chrome owns the overlay, the way
-+// UI/Qt's WebContentView does. The Reload button posts kMsgReloadOrStop to the window, whose handler reloads the
-+// current tab -- ViewImplementation::reload() retries the navigation the crash cut short.
-+class CrashOverlay final : public BView {
-+public:
-+    // reload_message is posted to the window when Reload is pressed; the BButton takes ownership of it.
-+    explicit CrashOverlay(BMessage* reload_message);
-+
-+    void set_failed_url(char const* url);
-+
-+private:
-+    BStringView* m_url_label { nullptr };
-+    BButton* m_reload_button { nullptr };
-+};
-+
-+}
-diff --git a/UI/Haiku/GeolocationProviderHaiku.cpp b/UI/Haiku/GeolocationProviderHaiku.cpp
-new file mode 100644
-index 0000000000..b0bcbad05e
---- /dev/null
-+++ b/UI/Haiku/GeolocationProviderHaiku.cpp
-@@ -0,0 +1,112 @@
-+/*
-+ * Copyright (c) 2026, the DeBeOS developers
-+ *
-+ * SPDX-License-Identifier: BSD-2-Clause
-+ */
-+
-+#include <UI/Haiku/Application.h>
-+#include <UI/Haiku/Dialogs.h>
-+#include <UI/Haiku/GeolocationProviderHaiku.h>
-+
-+#include <Application.h>
-+
-+namespace Ladybird {
-+
-+GeolocationProviderHaiku* GeolocationProviderHaiku::s_instance = nullptr;
-+
-+ErrorOr<NonnullOwnPtr<GeolocationProviderHaiku>> GeolocationProviderHaiku::create()
-+{
-+    return adopt_own(*new GeolocationProviderHaiku);
-+}
-+
-+GeolocationProviderHaiku::GeolocationProviderHaiku()
-+{
-+    s_instance = this;
-+}
-+
-+GeolocationProviderHaiku::~GeolocationProviderHaiku()
-+{
-+    if (s_instance == this)
-+        s_instance = nullptr;
-+}
-+
-+// Put an allow/deny prompt on screen and remember the request until the user answers. The BAlert replies to the
-+// BApplication (be_app), which routes the answer back here on the Core thread via resolve().
-+u64 GeolocationProviderHaiku::begin_prompt(SuccessCallback on_success, ErrorCallback on_error)
-+{
-+    VERIFY(Application::is_core_thread());
-+    auto id = m_next_id++;
-+    auto panel = show_geolocation(BMessenger(be_app), 0, id, "", "A site wants to use your location.");
-+    m_requests.set(id, Request { move(on_success), move(on_error), panel });
-+    return id;
-+}
-+
-+ErrorOr<GeolocationProviderHaiku::RequestId, Core::GeolocationError> GeolocationProviderHaiku::request_current_position(SuccessCallback on_success, ErrorCallback on_error)
-+{
-+    return begin_prompt(move(on_success), move(on_error));
-+}
-+
-+ErrorOr<GeolocationProviderHaiku::WatchId, Core::GeolocationError> GeolocationProviderHaiku::start_watching_position(SuccessCallback on_success, ErrorCallback on_error)
-+{
-+    // Haiku serves no position updates, so a watch resolves once from the prompt and then holds; stop_watching_position
-+    // takes any still-open prompt down.
-+    return begin_prompt(move(on_success), move(on_error));
-+}
-+
-+void GeolocationProviderHaiku::cancel_current_position_request(RequestId id)
-+{
-+    dismiss(id);
-+}
-+
-+void GeolocationProviderHaiku::stop_watching_position(WatchId id)
-+{
-+    dismiss(id);
-+}
-+
-+// The page withdrew the request: forget it and take any open prompt down. No callback is invoked -- nothing is waiting.
-+void GeolocationProviderHaiku::dismiss(u64 id)
-+{
-+    VERIFY(Application::is_core_thread());
-+    auto request = m_requests.take(id);
-+    if (!request.has_value())
-+        return;
-+    if (request->panel.IsValid())
-+        request->panel.SendMessage(B_QUIT_REQUESTED);
-+}
-+
-+void GeolocationProviderHaiku::resolve(u64 id, bool allowed)
-+{
-+    VERIFY(Application::is_core_thread());
-+    auto request = m_requests.take(id);
-+    if (!request.has_value())
-+        return;
-+
-+    if (!allowed) {
-+        request->on_error(Core::GeolocationError { Core::GeolocationError::Type::PermissionDenied, "The user denied permission to use your location"_string });
-+        return;
-+    }
-+
-+    // Permission granted. Haiku has no location sensor, and the engine's native-provider success path discards the
-+    // coordinates a provider returns (LibWeb Geolocation.cpp acquire_position_from_page, upstream FIXME), so there is
-+    // no real position to deliver -- report it cleanly rather than inventing one.
-+    request->on_error(Core::GeolocationError { Core::GeolocationError::Type::PositionUnavailable, "No location source is available on this system"_string });
-+}
-+
-+static ErrorOr<NonnullOwnPtr<Core::GeolocationProvider>> create_geolocation_provider_haiku()
-+{
-+    return GeolocationProviderHaiku::create();
-+}
-+
-+static bool is_haiku_geolocation_available()
-+{
-+    // There is no sensor, but the native consent prompt makes geolocation usable, so the feature is offered rather than
-+    // hidden. Without this, WebView::Settings forces geolocation off and every request is denied unseen.
-+    return true;
-+}
-+
-+void install_haiku_geolocation_provider()
-+{
-+    Core::GeolocationProvider::set_provider_functions(create_geolocation_provider_haiku, is_haiku_geolocation_available);
-+}
-+
-+}
-diff --git a/UI/Haiku/GeolocationProviderHaiku.h b/UI/Haiku/GeolocationProviderHaiku.h
-new file mode 100644
-index 0000000000..f75875c77a
---- /dev/null
-+++ b/UI/Haiku/GeolocationProviderHaiku.h
-@@ -0,0 +1,61 @@
-+/*
-+ * Copyright (c) 2026, the DeBeOS developers
-+ *
-+ * SPDX-License-Identifier: BSD-2-Clause
-+ */
-+
-+#pragma once
-+
-+#include <AK/HashMap.h>
-+#include <AK/NonnullOwnPtr.h>
-+#include <LibCore/GeolocationProvider.h>
-+
-+#include <Messenger.h>
-+
-+namespace Ladybird {
-+
-+// Geolocation for the native Haiku chrome. Haiku has no system location service, so this provider does not read a
-+// sensor: it reports itself available (so WebView::Settings can enable geolocation at all -- Settings gates the
-+// feature on Core::GeolocationProvider::is_available()), gathers the user's consent through a native allow/deny
-+// BAlert, and then answers POSITION_UNAVAILABLE on allow (there is no location source) or PERMISSION_DENIED on deny.
-+// Mirrors the per-UI provider pattern of UI/Qt/GeolocationProviderQt.
-+//
-+// Threading: request/cancel run on the Core thread (WebView::Application calls the provider there). The BAlert is
-+// asynchronous and replies to the BApplication, which hands the answer back to the Core thread through
-+// Application::post_to_core before resolve() invokes the stored callbacks.
-+class GeolocationProviderHaiku final : public Core::GeolocationProvider {
-+public:
-+    AK_ALLOC_WITH_KMALLOC;
-+
-+    static ErrorOr<NonnullOwnPtr<GeolocationProviderHaiku>> create();
-+    GeolocationProviderHaiku();
-+    virtual ~GeolocationProviderHaiku() override;
-+
-+    virtual ErrorOr<RequestId, Core::GeolocationError> request_current_position(SuccessCallback, ErrorCallback) override;
-+    virtual void cancel_current_position_request(RequestId) override;
-+    virtual ErrorOr<WatchId, Core::GeolocationError> start_watching_position(SuccessCallback, ErrorCallback) override;
-+    virtual void stop_watching_position(WatchId) override;
-+
-+    // The BApplication posts the prompt's answer here through Application::post_to_core, so it runs on the Core thread.
-+    void resolve(u64 id, bool allowed);
-+
-+    // Set to the live provider for the BApplication reply handler to reach; cleared on destruction.
-+    static GeolocationProviderHaiku* s_instance;
-+
-+private:
-+    struct Request {
-+        SuccessCallback on_success;
-+        ErrorCallback on_error;
-+        BMessenger panel; // the open BAlert, so a cancel can take it down
-+    };
-+
-+    u64 begin_prompt(SuccessCallback, ErrorCallback);
-+    void dismiss(u64 id);
-+
-+    HashMap<u64, Request> m_requests;
-+    u64 m_next_id { 1 };
-+};
-+
-+void install_haiku_geolocation_provider();
-+
 +}
