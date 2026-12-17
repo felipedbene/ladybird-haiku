@@ -730,10 +730,10 @@ index 0000000..ffc942c
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..6008a2b287
+index 00000000000..88a9fac4750
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,748 @@
+@@ -0,0 +1,786 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -748,6 +748,7 @@ index 0000000000..6008a2b287
 +#include <UI/Haiku/Dialogs.h>
 +#include <UI/Haiku/Messages.h>
 +#include <UI/Haiku/PageView.h>
++#include <UI/Haiku/PrintSupport.h>
 +#include <UI/Haiku/Tab.h>
 +#include <UI/Haiku/TabStrip.h>
 +#include <UI/Haiku/WindowModel.h>
@@ -775,6 +776,10 @@ index 0000000000..6008a2b287
 +namespace Ladybird {
 +
 +namespace {
++
++// [W] Core thread -> this window: a print request's full-document screenshot is ready at "path" (a PNG).
++// File-private; the 'J' namespace byte is this track's (issue #7 printing).
++constexpr uint32 kMsgPrintReady = four_cc('l', 'b', 'J', 'p');
 +
 +// BTextControl's own Enter handling is unusable for a location field (src/kits/interface/TextInput.cpp): Enter
 +// does nothing if the text is unchanged since focus (:99-103), and losing focus with edited text Invokes (:133-134),
@@ -931,6 +936,27 @@ index 0000000000..6008a2b287
 +{
 +    if (m_current_tab_id.has_value())
 +        post_to_tab(*m_current_tab_id, move(task));
++}
++
++void BrowserWindow::start_print_current_tab()
++{
++    if (!m_current_tab_id.has_value())
++        return;
++
++    // The screenshot API lives on the engine's Core thread; capture a full-document PNG there, then hand its
++    // path back to this window, where the Print Kit panels and BPrintJob must run.
++    BMessenger messenger(this);
++    post_to_current_tab([messenger](Tab& tab) mutable {
++        tab.view().take_screenshot(WebView::ViewImplementation::ScreenshotType::Full)
++            ->when_resolved([messenger](LexicalPath const& path) mutable {
++                BMessage message(kMsgPrintReady);
++                message.AddString("path", path.string().characters());
++                messenger.SendMessage(&message);
++            })
++            .when_rejected([](auto const&) {
++                // A screenshot is already in progress, or the engine could not paint; nothing to print.
++            });
++    });
 +}
 +
 +void BrowserWindow::add_tab(BMessage const& message)
@@ -1458,6 +1484,18 @@ index 0000000000..6008a2b287
 +        post_to_current_tab([input = input.release_value()](Tab& tab) { tab.navigate_from_user_input(input); });
 +        return;
 +    }
++    case kMsgCmdPrint:
++        start_print_current_tab();
++        return;
++    case kMsgPrintReady: {
++        BString path;
++        if (message->FindString("path", &path) == B_OK && path.Length() > 0) {
++            print_image_file(path.String(), "Ladybird");
++            BEntry entry(path.String());
++            entry.Remove(); // the screenshot was a transient for printing
++        }
++        return;
++    }
 +    default:
 +        BWindow::MessageReceived(message);
 +    }
@@ -1484,10 +1522,10 @@ index 0000000000..6008a2b287
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000000..a15d621f71
+index 00000000000..23791e49121
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,109 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1549,6 +1587,7 @@ index 0000000000..a15d621f71
 +    void post_to_model(Function<void(WindowModel&)>);
 +    void post_to_tab(u64 tab_id, Function<void(Tab&)>);
 +    void post_to_current_tab(Function<void(Tab&)>);
++    void start_print_current_tab(); // Cmd+P / menu Print (issue #7): full-document screenshot -> BPrintJob
 +
 +    void add_tab(BMessage const&);
 +    void remove_tab(u64 tab_id);
@@ -1596,12 +1635,173 @@ index 0000000000..a15d621f71
 +};
 +
 +}
+diff --git a/UI/Haiku/PrintSupport.cpp b/UI/Haiku/PrintSupport.cpp
+new file mode 100644
+index 00000000000..5b5c6f4be9c
+--- /dev/null
++++ b/UI/Haiku/PrintSupport.cpp
+@@ -0,0 +1,125 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/PrintSupport.h>
++
++#include <Bitmap.h>
++#include <PrintJob.h>
++#include <Rect.h>
++#include <TranslationUtils.h>
++#include <View.h>
++#include <Window.h>
++
++#include <math.h>
++
++namespace Ladybird {
++
++namespace {
++
++// A window-attached view that draws the whole page image scaled to fill its bounds. BPrintJob::DrawView replays the
++// view's Draw() for each paper page's slice, so the view is sized to the full scaled document and the Print Kit
++// clips each page to the slice it asks for.
++class BitmapPrintView final : public BView {
++public:
++    BitmapPrintView(BRect frame, BBitmap* bitmap)
++        : BView(frame, "ladybird_print_view", B_FOLLOW_NONE, B_WILL_DRAW)
++        , m_bitmap(bitmap)
++    {
++        SetViewColor(255, 255, 255);
++    }
++
++    virtual void Draw(BRect update_rect) override
++    {
++        // Paper is white; a page-image with transparent regions must not print those as black.
++        SetHighColor(255, 255, 255);
++        FillRect(update_rect);
++        if (m_bitmap != nullptr)
++            DrawBitmap(m_bitmap, m_bitmap->Bounds(), Bounds());
++    }
++
++private:
++    BBitmap* m_bitmap { nullptr };
++};
++
++}
++
++bool print_image_file(char const* image_path, char const* job_name)
++{
++    BBitmap* bitmap = BTranslationUtils::GetBitmapFile(image_path);
++    if (bitmap == nullptr || !bitmap->IsValid()) {
++        delete bitmap;
++        return false;
++    }
++
++    BPrintJob job(job_name);
++
++    // Native Page Setup, then Print. Either Cancel aborts the whole job.
++    if (job.ConfigPage() != B_OK) {
++        delete bitmap;
++        return false;
++    }
++    if (job.ConfigJob() != B_OK) {
++        delete bitmap;
++        return false;
++    }
++
++    BRect printable = job.PrintableRect();
++    float page_width = printable.Width();
++    float page_height = printable.Height();
++    if (page_width <= 0.0f || page_height <= 0.0f) {
++        delete bitmap;
++        return false;
++    }
++
++    // Fit the image to the printable width (never upscale), then paginate down its scaled height.
++    float image_width = bitmap->Bounds().Width() + 1.0f;
++    float image_height = bitmap->Bounds().Height() + 1.0f;
++    float scale = page_width / image_width;
++    if (scale > 1.0f)
++        scale = 1.0f;
++    float scaled_width = image_width * scale;
++    float scaled_height = image_height * scale;
++
++    int total_pages = static_cast<int>(ceilf(scaled_height / page_height));
++    if (total_pages < 1)
++        total_pages = 1;
++
++    // ConfigJob's page range is 1-based; LastPage() can be a large sentinel meaning "to the end".
++    int first_page = job.FirstPage();
++    int last_page = job.LastPage();
++    if (first_page < 1)
++        first_page = 1;
++    if (last_page < first_page || last_page > total_pages)
++        last_page = total_pages;
++
++    // Offscreen host looper for the print view; never shown. Lock before AddChild (the looper thread is idle, so
++    // this thread owns the window) and keep the lock held for the DrawView calls, which lock the looper recursively
++    // on this same thread.
++    BRect view_frame(0.0f, 0.0f, scaled_width - 1.0f, scaled_height - 1.0f);
++    BWindow* host = new BWindow(BRect(0.0f, 0.0f, scaled_width, scaled_height), "ladybird_print_host",
++        B_UNTYPED_WINDOW, B_NOT_RESIZABLE | B_NOT_MOVABLE | B_AVOID_FRONT | B_AVOID_FOCUS, 0);
++    BitmapPrintView* view = new BitmapPrintView(view_frame, bitmap);
++    host->Lock();
++    host->AddChild(view);
++
++    job.BeginJob();
++    for (int page = first_page; page <= last_page && job.CanContinue(); ++page) {
++        float top = static_cast<float>(page - 1) * page_height;
++        float bottom = top + page_height - 1.0f;
++        if (bottom > scaled_height - 1.0f)
++            bottom = scaled_height - 1.0f;
++        BRect slice(0.0f, top, scaled_width - 1.0f, bottom);
++        job.DrawView(view, slice, printable.LeftTop());
++        job.SpoolPage();
++    }
++    job.CommitJob();
++
++    host->Quit(); // deletes the window and its child view
++    delete bitmap;
++    return true;
++}
++
++}
+diff --git a/UI/Haiku/PrintSupport.h b/UI/Haiku/PrintSupport.h
+new file mode 100644
+index 00000000000..a148f244489
+--- /dev/null
++++ b/UI/Haiku/PrintSupport.h
+@@ -0,0 +1,24 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++namespace Ladybird {
++
++// Print the image file at `image_path` (a PNG produced by the engine's full-document screenshot API) using Haiku's
++// Print Kit. It shows the native Page Setup and Print panels, scales the image to the printable page width and
++// paginates it down the document, honouring the page range the user picks. Must be called on a BLooper thread
++// (BrowserWindow's looper): BPrintJob's panels run a nested modal loop and DrawView needs a window-attached view.
++//
++// Why an image and not the document itself: upstream LibWeb/LibWebView at 90998c5d has no print path. Window.print()
++// is a [FIXME] no-op in HTML/Window.idl, there is no print-to-PDF export and no paginated print layout, and UI/Qt has
++// no print handler either. The only real engine output is take_screenshot(ScreenshotType::Full), so printing is the
++// rendered page image paginated onto paper.
++//
++// Returns true when a job was committed, false if the image could not be loaded or the user cancelled a panel.
++bool print_image_file(char const* image_path, char const* job_name);
++
++}
 diff --git a/UI/Haiku/CMakeLists.txt b/UI/Haiku/CMakeLists.txt
 new file mode 100644
-index 0000000000..f44302fb5e
+index 00000000000..71777a5ed4c
 --- /dev/null
 +++ b/UI/Haiku/CMakeLists.txt
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,52 @@
 +# Native Haiku (DeBeOS) chrome for Ladybird.
 +#
 +# Threading model, which every file here follows (see Application.h):
@@ -1618,17 +1818,18 @@ index 0000000000..f44302fb5e
 +    GeolocationProviderHaiku.cpp
 +    KeyMapping.cpp
 +    PageView.cpp
++    PrintSupport.cpp
 +    Tab.cpp
 +    TabStrip.cpp
 +    WebViewBridge.cpp
 +    WindowModel.cpp
 +)
 +
-+# libbe: BApplication/BWindow/BView/BBitmap/BTextControl/BAlert/BClipboard.
++# libbe: BApplication/BWindow/BView/BBitmap/BTextControl/BAlert/BClipboard/BPrintJob.
 +# libtracker: BFilePanel, the native <input type=file> picker (issue #9).
-+# Every NEEDED entry becomes a package requirement, so nothing is linked
-+# speculatively (libtranslation is not used).
-+target_link_libraries(ladybird PRIVATE be tracker LibFileSystem)
++# libtranslation: BTranslationUtils::GetBitmapFile loads a screenshot PNG to print (issue #7).
++# Every NEEDED entry becomes a package requirement, so nothing is linked speculatively.
++target_link_libraries(ladybird PRIVATE be tracker translation LibFileSystem)
 +
 +# OUTPUT_NAME "Ladybird" (WebDriver launches a binary of that name,
 +# Services/WebDriver/main.cpp) and share/Lagom resources in the build tree.
