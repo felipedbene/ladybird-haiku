@@ -406,6 +406,22 @@ phase_pdfjs() {
 		"/boot/home/lb/$BUILDDIR/share/Lagom/ladybird/pdfjs"
 }
 
+# WASM / LibJS JIT check (wg:jit, #47), the replacement for the removed Cranelift
+# craneliftcheck/wasmjit phases. The check itself lives in wg:jit's
+# recipe/scripts/check-wasm-jit.sh (dropped in with ladybird-wasm-haiku.patch);
+# it needs bin/wasm and bin/js, so it runs after a full `build`. Skipped (not
+# failed) when the script has not been integrated yet, so the headless `core`
+# meta-phase does not depend on it.
+phase_wasmjit() {
+	if [ ! -f "$RECIPE/scripts/check-wasm-jit.sh" ]; then
+		echo "check-wasm-jit.sh absent -- wg:jit not integrated yet; skipping" >&2
+		return 0
+	fi
+	cd "/boot/home/lb/$BUILDDIR"
+	ninja -j"$JOBS" wasm js
+	sh "$RECIPE/scripts/check-wasm-jit.sh" "/boot/home/lb/$BUILDDIR"
+}
+
 run_phase() {
 	name=$1
 	log="$LOGDIR/$name.log"
@@ -431,7 +447,7 @@ fi
 # are wg:jit's and ride in on ladybird-wasm-haiku.patch.
 if [ "$1" = all ]; then
 	set -- toolchain deps icu ffmpeg lb skiafetch skiabuild pc configure \
-		build pdfjs
+		build pdfjs wasmjit
 fi
 test $# -gt 0 || { echo "usage: $0 <phase>... | all" >&2; exit 2; }
 

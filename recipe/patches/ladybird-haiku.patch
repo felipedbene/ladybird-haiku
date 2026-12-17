@@ -25,7 +25,7 @@ index 505594cd9b0..f95c987fd53 100644
      return 0;
  #endif
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index ff886075f00..081cef5840a 100644
+index ff886075f00..5f2dd4ec337 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -125,6 +125,21 @@ if (NOT (ENABLE_FUZZERS OR ENABLE_COMPILER_EXPLORER_BUILD OR ANDROID OR IOS))
@@ -50,12 +50,11 @@ index ff886075f00..081cef5840a 100644
      if (BUILD_TESTING)
          add_subdirectory(Tests)
      endif()
-@@ -132,10 +147,25 @@ endif()
+@@ -132,10 +147,24 @@ endif()
  
  if (ENABLE_GUI_TARGETS)
      add_subdirectory(Services)
 -    add_subdirectory(UI)
-+    add_subdirectory(HeadlessShot)
 +    # DeBeOS/Haiku: the chrome (Qt or the native Interface Kit UI) is optional
 +    # for a headless render-to-PNG build. Haiku has no Qt6 package, so gate the
 +    # UI subdir on either chrome being enabled; a headless core builds only the
@@ -103,6 +102,19 @@ index ed8bd875b78..229b94e8b5f 100644
  #include <sys/socket.h>
  #include <sys/stat.h>
  #include <unistd.h>
+diff --git a/Libraries/LibHTTP/Rust/src/disk_cache/entry.rs b/Libraries/LibHTTP/Rust/src/disk_cache/entry.rs
+index 3359cc25b94..0e87c524215 100644
+--- a/Libraries/LibHTTP/Rust/src/disk_cache/entry.rs
++++ b/Libraries/LibHTTP/Rust/src/disk_cache/entry.rs
+@@ -949,7 +949,7 @@ pub fn transfer_file_through_socket(
+ ) -> io::Result<u64> {
+     use std::os::fd::AsRawFd;
+ 
+-    let invalid_range = |_| io::Error::from(io::ErrorKind::InvalidInput);
++    let invalid_range = |_: std::num::TryFromIntError| io::Error::from(io::ErrorKind::InvalidInput);
+ 
+     #[cfg(target_os = "linux")]
+     {
 diff --git a/Meta/CMake/check_for_dependencies.cmake b/Meta/CMake/check_for_dependencies.cmake
 index 0b00650893a..453eea62ca7 100644
 --- a/Meta/CMake/check_for_dependencies.cmake
@@ -281,10 +293,10 @@ index 1ab98ef2c14..dc2fe65378e 100644
          add_link_options(LINKER:-z,undefs)
      else()
 diff --git a/Meta/CMake/rust_crate.cmake b/Meta/CMake/rust_crate.cmake
-index a71ff570344..a0d46c7954a 100644
+index a71ff570344..a4d7cba3a79 100644
 --- a/Meta/CMake/rust_crate.cmake
 +++ b/Meta/CMake/rust_crate.cmake
-@@ -4,6 +4,15 @@ include(rust_toolchain)
+@@ -4,6 +4,20 @@ include(rust_toolchain)
  
  # Compiler flags shared by Rust libraries, binaries, and tests.
  set(RUSTC_TARGET_FLAGS -Dwarnings -Csymbol-mangling-version=v0 ${RUSTC_TARGET_CPU_FLAGS} ${RUSTC_TARGET_FRAME_POINTER_FLAGS} ${RUSTC_TARGET_PGO_FLAGS})
@@ -296,11 +308,16 @@ index a71ff570344..a0d46c7954a 100644
 +    # finding: -Zthreads=1 is the fix; CARGO_BUILD_JOBS=1 alone is not, because
 +    # ninja still runs multiple top-level cargo targets at once.
 +    list(APPEND RUSTC_TARGET_FLAGS -Zthreads=1)
++    # The DeBeOS rustc is a newer nightly than upstream's pin and has deprecated
++    # std APIs the engine crates still use (e.g. Atomic::fetch_update -> try_update
++    # in AK/Rust). -Dwarnings would turn each deprecation into a hard error, so
++    # drop it here; real diagnostics still print, they just do not fail the build.
++    list(REMOVE_ITEM RUSTC_TARGET_FLAGS -Dwarnings)
 +endif()
  if (LADYBIRD_ENABLE_LTO AND LAGOM_USE_LINKER STREQUAL "lld" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT WIN32)
      # The static libraries of vcpkg are bitcode in such a build, which rustc needs LLD to link.
      list(APPEND RUSTC_TARGET_FLAGS -Clink-arg=-fuse-ld=lld)
-@@ -436,8 +445,21 @@ function(_rust_crate_common_setup)
+@@ -436,8 +450,21 @@ function(_rust_crate_common_setup)
      # On Windows, rustc invokes the linker directly with MSVC-style flags, so we must not override it with a
      # compiler driver like clang-cl.
      if (NOT WIN32)
@@ -323,3 +340,20 @@ index a71ff570344..a0d46c7954a 100644
              "AR_${target_underscore}=${CMAKE_AR}"
          )
      endif()
+diff --git a/Services/RequestServer/Rust/src/dns.rs b/Services/RequestServer/Rust/src/dns.rs
+index 0901ab35fe5..23648bca9c9 100644
+--- a/Services/RequestServer/Rust/src/dns.rs
++++ b/Services/RequestServer/Rust/src/dns.rs
+@@ -272,7 +272,12 @@ mod system_resolver {
+     pub const AF_INET: i32 = libc::AF_INET;
+     pub const AF_INET6: i32 = libc::AF_INET6;
+     pub const SOCK_STREAM: i32 = libc::SOCK_STREAM;
++    #[cfg(not(target_os = "haiku"))]
+     pub const AI_CANONNAME: i32 = libc::AI_CANONNAME;
++    // DeBeOS/Haiku: the libc crate (0.2.190) defines no AI_CANONNAME for Haiku;
++    // use the value from <netdb.h> (AI_CANONNAME 0x00000002).
++    #[cfg(target_os = "haiku")]
++    pub const AI_CANONNAME: i32 = 0x0000_0002;
+ 
+     pub fn error_string(status: i32) -> String {
+         // SAFETY: The system returns a string that lives as long as the process for any status.
