@@ -7,6 +7,7 @@
 #include <LibWebView/Application.h>
 #include <LibURL/InternalURLs.h>
 #include <LibWebView/Options.h>
+#include <LibWebCommon/Clipboard/SystemClipboard.h>
 #include <LibWebCommon/Page/ViewportIsFullscreen.h>
 #include <UI/Haiku/Application.h>
 #include <UI/Haiku/BrowserWindow.h>
@@ -405,28 +406,22 @@ void BrowserWindow::route_edit_command(uint32 command)
         return;
     }
     post_to_current_tab([command](Tab& tab) {
+        // Upstream 2026.51.1 removed cut_selected_text() and made paste take a PasteMode. copy_selection()/
+        // cut_selection() now drive the engine, which writes the system clipboard through
+        // Application::insert_clipboard_item() (overridden in UI/Haiku/Application.cpp), so the chrome no longer
+        // pulls the selection text and writes the clipboard itself.
         switch (command) {
         case B_SELECT_ALL:
             tab.view().select_all();
             break;
         case B_PASTE:
-            tab.view().paste_from_clipboard();
+            tab.view().paste_from_clipboard(Web::Clipboard::PasteMode::AllMimeTypes);
             break;
         case B_COPY:
-            tab.view().selected_text()->when_resolved([](auto& text) {
-                if (text.is_empty())
-                    return;
-                if (auto string = String::from_utf8(StringView { text.characters(), text.length() }); !string.is_error())
-                    WebView::Application::the().set_clipboard_text(string.release_value());
-            });
+            tab.view().copy_selection();
             break;
         case B_CUT:
-            tab.view().cut_selected_text()->when_resolved([](auto& text) {
-                if (text.is_empty())
-                    return;
-                if (auto string = String::from_utf8(StringView { text.characters(), text.length() }); !string.is_error())
-                    WebView::Application::the().set_clipboard_text(string.release_value());
-            });
+            tab.view().cut_selection();
             break;
         default:
             break;

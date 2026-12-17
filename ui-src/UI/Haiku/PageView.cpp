@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <LibWebCommon/Clipboard/SystemClipboard.h>
 #include <LibWebView/ViewImplementation.h>
 #include <UI/Haiku/Application.h>
 #include <UI/Haiku/KeyMapping.h>
@@ -209,19 +210,25 @@ void PageView::enqueue_mouse_event(Web::MouseEvent::Type type, BPoint where, Web
     uint32 haiku_modifiers, int32 clicks, double wheel_delta_x, double wheel_delta_y)
 {
     BPoint screen = ConvertToScreen(where);
+    // Upstream 2026.51.1 inserted wheel_tick_120ths_x/y (the legacy wheelDelta unit) before wheel_delta_precision in
+    // MouseEvent, so the old positional init now mis-binds. Use designated initializers and leave the many new
+    // trailing fields (pointer_data, wheel_gesture_mark, locked_pointer_movement, ...) at their defaults. Scrolling
+    // keys off wheel_delta_* (EventHandler::handle_mousewheel); the 120ths only feed JS wheelDelta, computed here from
+    // the pixel delta as upstream does (one 120-px notch -> 120 120ths = one tick).
     Web::MouseEvent event {
-        type,
-        Web::DevicePixelPoint { static_cast<int>(where.x), static_cast<int>(where.y) },
-        Web::DevicePixelPoint { static_cast<int>(screen.x), static_cast<int>(screen.y) },
-        button,
-        web_buttons_from_haiku(haiku_buttons),
-        web_modifiers_from_haiku(haiku_modifiers),
-        wheel_delta_x,
-        wheel_delta_y,
-        Web::WheelDeltaPrecision::Discrete,
-        Web::ScrollGesturePhase::None,
-        clicks,
-        nullptr,
+        .type = type,
+        .position = Web::DevicePixelPoint { static_cast<int>(where.x), static_cast<int>(where.y) },
+        .screen_position = Web::DevicePixelPoint { static_cast<int>(screen.x), static_cast<int>(screen.y) },
+        .button = button,
+        .buttons = web_buttons_from_haiku(haiku_buttons),
+        .modifiers = web_modifiers_from_haiku(haiku_modifiers),
+        .wheel_delta_x = wheel_delta_x,
+        .wheel_delta_y = wheel_delta_y,
+        .wheel_tick_120ths_x = Web::wheel_tick_120ths_from_pixel_delta(wheel_delta_x, Web::WheelDeltaPrecision::Discrete),
+        .wheel_tick_120ths_y = Web::wheel_tick_120ths_from_pixel_delta(wheel_delta_y, Web::WheelDeltaPrecision::Discrete),
+        .wheel_delta_precision = Web::WheelDeltaPrecision::Discrete,
+        .scroll_gesture_phase = Web::ScrollGesturePhase::None,
+        .click_count = clicks,
     };
     post_to_bridge([event = move(event)](WebViewBridge& view) mutable {
         auto type = event.type;
@@ -480,24 +487,17 @@ void PageView::MessageReceived(BMessage* message)
         enqueue_unmapped_key_event(Web::KeyEvent::Type::KeyUp, *message);
         return;
     // BWindow's built-in Command+C/X/V/A shortcuts target the focus view (src/kits/interface/Window.cpp:2834-2837).
+    // Upstream 2026.51.1 removed the selected_text()/cut_selected_text() promise-plus-manual-write path: copy_selection()
+    // and cut_selection() now drive the engine, which writes the system clipboard through Application::insert_clipboard_item()
+    // (overridden in UI/Haiku/Application.cpp to drive BClipboard). paste_from_clipboard() now takes a PasteMode.
     case B_COPY:
-        post_to_bridge([](WebViewBridge& view) {
-            view.selected_text()->when_resolved([](auto& text) {
-                if (!text.is_empty())
-                    Application::the().insert_clipboard_entry({ "text/plain"_string, text });
-            });
-        });
+        post_to_bridge([](WebViewBridge& view) { view.copy_selection(); });
         return;
     case B_CUT:
-        post_to_bridge([](WebViewBridge& view) {
-            view.cut_selected_text()->when_resolved([](auto& text) {
-                if (!text.is_empty())
-                    Application::the().insert_clipboard_entry({ "text/plain"_string, text });
-            });
-        });
+        post_to_bridge([](WebViewBridge& view) { view.cut_selection(); });
         return;
     case B_PASTE:
-        post_to_bridge([](WebViewBridge& view) { view.paste_from_clipboard(); });
+        post_to_bridge([](WebViewBridge& view) { view.paste_from_clipboard(Web::Clipboard::PasteMode::AllMimeTypes); });
         return;
     case B_SELECT_ALL:
         post_to_bridge([](WebViewBridge& view) { view.select_all(); });

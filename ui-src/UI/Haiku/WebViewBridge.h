@@ -57,7 +57,12 @@ private:
     explicit WebViewBridge(Gfx::IntSize initial_viewport, WebView::IsPrivate);
 
     // ^WebView::ViewImplementation
-    virtual void prepare_page_for_tab(WebView::WebContentPage&) override;
+    // Upstream 2026.51.1 renamed the per-tab page-setup hook: prepare_page_for_tab() is now a non-virtual wrapper
+    // that calls the virtual prepare_page_for_navigable() for every page coming to host the tab's navigables.
+    virtual void prepare_page_for_navigable(WebView::WebContentPage&) override;
+    // The engine now pulls screen geometry from this hook (base prepare_page_for_navigable sends it) instead of the
+    // chrome pushing async_update_screen_rects() directly; the push signature also changed (rects, available, index).
+    virtual Optional<ScreenRects> screen_rects() const override;
     virtual void update_zoom() override;
     virtual Web::DevicePixelSize viewport_size() const override;
     virtual Gfx::IntPoint to_content_position(Gfx::IntPoint widget_position) const override;

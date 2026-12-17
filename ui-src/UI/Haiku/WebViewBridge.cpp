@@ -114,10 +114,11 @@ WebViewBridge::WebViewBridge(Gfx::IntSize initial_viewport, WebView::IsPrivate i
         if (messenger.IsValid())
             messenger.SendMessage(kMsgTooltipHide);
     };
+    // Upstream 2026.51.1 removed on_request_tooltip_override / on_stop_tooltip_override: every tooltip (including
+    // engine overrides such as form-validation messages) now arrives through on_enter_tooltip_area /
+    // on_leave_tooltip_area, which the engine drives via apply_tooltip(). One enter/leave pair covers both paths.
     on_enter_tooltip_area = [show_tooltip](ByteString const& text) { show_tooltip(text); };
-    on_request_tooltip_override = [show_tooltip](Gfx::IntPoint, ByteString const& text) { show_tooltip(text); };
     on_leave_tooltip_area = [hide_tooltip] { hide_tooltip(); };
-    on_stop_tooltip_override = [hide_tooltip] { hide_tooltip(); };
 }
 
 WebViewBridge::~WebViewBridge()
@@ -143,10 +144,13 @@ void WebViewBridge::did_accept_presented_backing_store(i32, Gfx::IntRect damage_
 void WebViewBridge::present_front_bitmap()
 {
     VERIFY(Application::is_core_thread());
-    VERIFY(Application::is_core_thread());
-    if (!m_has_usable_bitmap || !m_front_bitmap.shared_image_buffer)
+    // Upstream 2026.51.1 moved the front-buffer state out of ViewImplementation (m_front_bitmap / m_has_usable_bitmap
+    // / last_painted_size are gone) into PageBackingStores. The frame on display is backing_stores().displayed_frame(),
+    // carrying the same shared_image_buffer, its size and dpr. This is exactly what UI/Qt reads in current_paintable().
+    auto frame = backing_stores().displayed_frame();
+    if (!frame.has_value() || !frame->shared_image_buffer)
         return;
-    auto bitmap = m_front_bitmap.shared_image_buffer->bitmap_if_present();
+    auto bitmap = frame->shared_image_buffer->bitmap_if_present();
     if (!bitmap)
         return; // no CPU pixels: only the IOSurface/dmabuf variants lack them, and neither exists on Haiku
     // Gfx BGRA8888 stores (a<<24)|(r<<16)|(g<<8)|b (LibGfx/Color.h:139), memory bytes B,G,R,A on little-endian,
@@ -154,7 +158,7 @@ void WebViewBridge::present_front_bitmap()
     // ignored, as Qt ignores it with QImage::Format_RGB32 (UI/Qt/WebContentView.cpp:900).
     VERIFY(bitmap->format() == Gfx::BitmapFormat::BGRA8888 || bitmap->format() == Gfx::BitmapFormat::BGRx8888);
 
-    auto size = m_front_bitmap.last_painted_size.to_type<int>();
+    auto size = frame->size;
     size.set_width(min(size.width(), bitmap->width()));
     size.set_height(min(size.height(), bitmap->height()));
     if (size.is_empty())
@@ -249,17 +253,32 @@ void WebViewBridge::update_zoom()
     handle_resize(); // Qt re-pushes the viewport after a zoom change (UI/Qt/WebContentView.cpp:1356-1360)
 }
 
-void WebViewBridge::prepare_page_for_tab(WebView::WebContentPage& page)
+// Renamed from prepare_page_for_tab in 2026.51.1: the base now runs this for every page that comes to host one of the
+// tab's navigables, and prepare_page_for_tab() is the non-virtual wrapper that adds the viewport/focus on top. The base
+// sends preferences, force-dark and (via screen_rects() below) the screen geometry; the Haiku system theme and the
+// initial window size are pushed here, as the old override did.
+void WebViewBridge::prepare_page_for_navigable(WebView::WebContentPage& page)
 {
     VERIFY(Application::is_core_thread());
-    ViewImplementation::prepare_page_for_tab(page);
+    ViewImplementation::prepare_page_for_navigable(page);
 
     page.async_update_system_theme(make_system_theme());
-    BRect screen = BScreen(B_MAIN_SCREEN_ID).Frame();
-    Vector<Web::DevicePixelRect> screen_rects;
-    screen_rects.append({ 0, 0, screen.IntegerWidth() + 1, screen.IntegerHeight() + 1 });
-    page.async_update_screen_rects(screen_rects, 0);
     page.async_set_window_size(viewport_size());
+}
+
+// 2026.51.1 pulls screen geometry from this hook instead of the chrome pushing async_update_screen_rects() itself;
+// base prepare_page_for_navigable() and update_screen_rects() send whatever this returns. Haiku reserves no area the
+// page must avoid at this layer, so the available rect is the full screen, matching the old single-rect push.
+Optional<WebView::ViewImplementation::ScreenRects> WebViewBridge::screen_rects() const
+{
+    VERIFY(Application::is_core_thread());
+    BRect screen = BScreen(B_MAIN_SCREEN_ID).Frame();
+    Web::DevicePixelRect rect { 0, 0, screen.IntegerWidth() + 1, screen.IntegerHeight() + 1 };
+    Vector<Web::DevicePixelRect> rects;
+    rects.append(rect);
+    Vector<Web::DevicePixelRect> available_rects;
+    available_rects.append(rect);
+    return ScreenRects { move(rects), move(available_rects), 0 };
 }
 
 // ---- Cursor ---------------------------------------------------------------------------------------------------

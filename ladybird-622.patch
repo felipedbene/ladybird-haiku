@@ -1,6 +1,6 @@
 diff --git a/UI/Haiku/DamageRefinement.h b/UI/Haiku/DamageRefinement.h
 new file mode 100644
-index 0000000000..4eb321eef8
+index 0000000..4eb321e
 --- /dev/null
 +++ b/UI/Haiku/DamageRefinement.h
 @@ -0,0 +1,232 @@
@@ -237,7 +237,7 @@ index 0000000000..4eb321eef8
 +
 +}
 diff --git a/UI/Haiku/PageView.cpp b/UI/Haiku/PageView.cpp
-index e7f36bb2e9..3a67677146 100644
+index 9d9c0c0..c9e8817 100644
 --- a/UI/Haiku/PageView.cpp
 +++ b/UI/Haiku/PageView.cpp
 @@ -4,6 +4,7 @@
@@ -245,10 +245,10 @@ index e7f36bb2e9..3a67677146 100644
   */
  
 +#include <Region.h>
+ #include <LibWebCommon/Clipboard/SystemClipboard.h>
  #include <LibWebView/ViewImplementation.h>
  #include <UI/Haiku/Application.h>
- #include <UI/Haiku/KeyMapping.h>
-@@ -51,6 +52,8 @@ void PageView::AttachedToWindow()
+@@ -52,6 +53,8 @@ void PageView::AttachedToWindow()
      {
          BAutolock locker(m_surface->lock);
          m_surface->page_view = BMessenger(this);
@@ -257,7 +257,7 @@ index e7f36bb2e9..3a67677146 100644
      }
      m_surface->frame_message_pending = false;
      Invalidate();
-@@ -127,7 +130,28 @@ void PageView::Draw(BRect update_rect)
+@@ -128,7 +131,28 @@ void PageView::Draw(BRect update_rect)
      BRect source = update_rect & frame_rect;
      if (source.IsValid()) {
          SetDrawingMode(B_OP_COPY);
@@ -287,7 +287,7 @@ index e7f36bb2e9..3a67677146 100644
      }
      // Whatever the frame does not cover (mid-resize) gets the page background, as Qt's paintEvent does
      // (UI/Qt/WebContentView.cpp:903-910).
-@@ -409,17 +433,50 @@ void PageView::MessageReceived(BMessage* message)
+@@ -416,17 +440,50 @@ void PageView::MessageReceived(BMessage* message)
  {
      switch (message->what) {
      case kMsgFrameReady: {
@@ -345,7 +345,7 @@ index e7f36bb2e9..3a67677146 100644
      }
      case kMsgCursorChanged: {
 diff --git a/UI/Haiku/PresentSurface.h b/UI/Haiku/PresentSurface.h
-index c5a21e5739..5c878e5dfc 100644
+index c5a21e5..5c878e5 100644
 --- a/UI/Haiku/PresentSurface.h
 +++ b/UI/Haiku/PresentSurface.h
 @@ -38,7 +38,24 @@ struct PresentSurface final : public AtomicRefCounted<PresentSurface> {
@@ -375,7 +375,7 @@ index c5a21e5739..5c878e5dfc 100644
      BCursor* pending_cursor { nullptr };        // handed from [C] to [W]
  
 diff --git a/UI/Haiku/WebViewBridge.cpp b/UI/Haiku/WebViewBridge.cpp
-index 56e86462ee..d5ca07537b 100644
+index a5317f4..ec6700d 100644
 --- a/UI/Haiku/WebViewBridge.cpp
 +++ b/UI/Haiku/WebViewBridge.cpp
 @@ -14,6 +14,7 @@
@@ -414,7 +414,7 @@ index 56e86462ee..d5ca07537b 100644
          }
          m_present_needs_full_copy = true;
          post_frame_ready();
-@@ -140,6 +151,18 @@ void WebViewBridge::did_accept_presented_backing_store(i32, Gfx::IntRect damage_
+@@ -141,6 +152,18 @@ void WebViewBridge::did_accept_presented_backing_store(i32, Gfx::IntRect damage_
  // (ViewImplementation.cpp:205-207), so nothing writes to it during the copy. The window thread only ever reads the
  // copy. Zero-copy is not possible: cross-team clone_area needs B_CLONEABLE_AREA (src/system/kernel/vm/vm.cpp:2540)
  // and the backing store is shm_open+mmap memory (LibCore/System.cpp:238-251).
@@ -433,7 +433,7 @@ index 56e86462ee..d5ca07537b 100644
  void WebViewBridge::present_front_bitmap()
  {
      VERIFY(Application::is_core_thread());
-@@ -175,13 +198,72 @@ void WebViewBridge::present_front_bitmap()
+@@ -179,13 +202,72 @@ void WebViewBridge::present_front_bitmap()
              m_present_needs_full_copy = true;
          }
  
@@ -512,7 +512,7 @@ index 56e86462ee..d5ca07537b 100644
      m_pending_damage = {};
      m_present_needs_full_copy = false;
 diff --git a/UI/Haiku/WebViewBridge.h b/UI/Haiku/WebViewBridge.h
-index 944ae5f2fd..a1a56b8c77 100644
+index 1da3edd..9185cb2 100644
 --- a/UI/Haiku/WebViewBridge.h
 +++ b/UI/Haiku/WebViewBridge.h
 @@ -8,6 +8,7 @@
@@ -523,7 +523,7 @@ index 944ae5f2fd..a1a56b8c77 100644
  #include <LibGfx/Size.h>
  #include <LibWebView/ViewImplementation.h>
  #include <UI/Haiku/PresentSurface.h>
-@@ -74,6 +75,8 @@ private:
+@@ -79,6 +80,8 @@ private:
      bool m_viewport_push_pending { false };
      Gfx::IntRect m_pending_damage;
      bool m_present_needs_full_copy { true };
