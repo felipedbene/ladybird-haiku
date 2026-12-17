@@ -41,3 +41,15 @@ reproduction recipe (scripts, wrappers, patches, pkg-config shims, versions).
 
 Part of [DeBeOS](https://github.com/felipedbene/Haiku-Graviton). The OS, drivers
 and bake pipeline live in that repo; this repository is the browser port only.
+
+## Keeping current with upstream
+
+Upstream ships a tagged alpha ~weekly. A daily GitHub Actions job
+(`.github/workflows/upstream-apply-check.yml`, logic in
+`.github/scripts/upstream-apply-check.sh`) dry-runs the patch stack against the
+newest upstream release tag and files one `catch-up` issue when a patch stops
+applying. The pin-bump policy, how to read the report, the proposed per-area
+split of `recipe/patches/ladybird-haiku.patch`, and the list of Haiku changes to
+send upstream all live in [`docs/upstream-tracking.md`](docs/upstream-tracking.md).
+Note: the `schedule` trigger only fires once the workflow is on the default
+branch; before then, run it on demand from the Actions tab.
