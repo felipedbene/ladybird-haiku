@@ -911,7 +911,7 @@ index 0000000000..0abd010723
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..b05131be29
+index 0000000000..5547747609
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
 @@ -0,0 +1,1979 @@
@@ -1044,7 +1044,7 @@ index 0000000000..b05131be29
 +
 +    virtual ~NavButton() override { delete m_longpress; }
 +
-+    virtual void MouseDown(BPoint where) override
++    virtual void MouseDown(BPoint) override
 +    {
 +        int32 buttons = 0;
 +        if (auto* current = Window() != nullptr ? Window()->CurrentMessage() : nullptr)
@@ -7273,10 +7273,10 @@ index 0000000000..944ae5f2fd
 +}
 diff --git a/UI/Haiku/WindowModel.cpp b/UI/Haiku/WindowModel.cpp
 new file mode 100644
-index 0000000000..b5a79a3144
+index 0000000000..55fde4c777
 --- /dev/null
 +++ b/UI/Haiku/WindowModel.cpp
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,255 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -7284,6 +7284,7 @@ index 0000000000..b5a79a3144
 + */
 +
 +#include <AK/OwnPtr.h>
++#include <LibURL/InternalURLs.h>
 +#include <LibCore/EventLoop.h>
 +#include <LibURL/URL.h>
 +#include <LibWebView/BrowsingSession.h>
@@ -8316,7 +8317,7 @@ index 0000000000..af3a5a7ed5
 +}
 diff --git a/UI/Haiku/BookmarksBar.cpp b/UI/Haiku/BookmarksBar.cpp
 new file mode 100644
-index 0000000000..5ff27a157a
+index 0000000000..432c723856
 --- /dev/null
 +++ b/UI/Haiku/BookmarksBar.cpp
 @@ -0,0 +1,251 @@
@@ -8413,7 +8414,7 @@ index 0000000000..5ff27a157a
 +    for (size_t i = 0; i < m_top.size(); ++i) {
 +        BString label = shorten(m_top[i].label);
 +        if (m_top[i].is_folder)
-+            label << " " << B_UTF8_DOWN_ARROW;
++            label << " \xE2\x96\xBE"; // U+25BE, small down triangle
 +        auto* message = new BMessage(kBarItemPressed);
 +        message->AddInt32("idx", static_cast<int32>(i));
 +        auto* button = new BButton("bookmark", label.String(), message);
