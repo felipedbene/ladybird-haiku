@@ -237,7 +237,7 @@ index 0000000000..4eb321eef8
 +
 +}
 diff --git a/UI/Haiku/PageView.cpp b/UI/Haiku/PageView.cpp
-index dabdec7878..05f86db5d7 100644
+index e7f36bb2e9..3a67677146 100644
 --- a/UI/Haiku/PageView.cpp
 +++ b/UI/Haiku/PageView.cpp
 @@ -4,6 +4,7 @@
@@ -248,7 +248,7 @@ index dabdec7878..05f86db5d7 100644
  #include <LibWebView/ViewImplementation.h>
  #include <UI/Haiku/Application.h>
  #include <UI/Haiku/KeyMapping.h>
-@@ -50,6 +51,8 @@ void PageView::AttachedToWindow()
+@@ -51,6 +52,8 @@ void PageView::AttachedToWindow()
      {
          BAutolock locker(m_surface->lock);
          m_surface->page_view = BMessenger(this);
@@ -257,7 +257,7 @@ index dabdec7878..05f86db5d7 100644
      }
      m_surface->frame_message_pending = false;
      Invalidate();
-@@ -126,7 +129,28 @@ void PageView::Draw(BRect update_rect)
+@@ -127,7 +130,28 @@ void PageView::Draw(BRect update_rect)
      BRect source = update_rect & frame_rect;
      if (source.IsValid()) {
          SetDrawingMode(B_OP_COPY);
@@ -287,7 +287,7 @@ index dabdec7878..05f86db5d7 100644
      }
      // Whatever the frame does not cover (mid-resize) gets the page background, as Qt's paintEvent does
      // (UI/Qt/WebContentView.cpp:903-910).
-@@ -343,17 +367,50 @@ void PageView::MessageReceived(BMessage* message)
+@@ -409,17 +433,50 @@ void PageView::MessageReceived(BMessage* message)
  {
      switch (message->what) {
      case kMsgFrameReady: {
@@ -375,18 +375,18 @@ index c5a21e5739..5c878e5dfc 100644
      BCursor* pending_cursor { nullptr };        // handed from [C] to [W]
  
 diff --git a/UI/Haiku/WebViewBridge.cpp b/UI/Haiku/WebViewBridge.cpp
-index 572af6afea..ce5f66ea03 100644
+index 56e86462ee..d5ca07537b 100644
 --- a/UI/Haiku/WebViewBridge.cpp
 +++ b/UI/Haiku/WebViewBridge.cpp
-@@ -13,6 +13,7 @@
- #include <LibWebCommon/WebView/Utilities.h>
+@@ -14,6 +14,7 @@
+ #include <LibURL/URL.h>
  #include <LibWebView/WebContentPage.h>
  #include <UI/Haiku/Application.h>
 +#include <UI/Haiku/DamageRefinement.h>
  #include <UI/Haiku/Messages.h>
  #include <UI/Haiku/WebViewBridge.h>
  
-@@ -22,6 +23,9 @@
+@@ -23,6 +24,9 @@
  
  namespace Ladybird {
  
@@ -396,7 +396,7 @@ index 572af6afea..ce5f66ea03 100644
  static Gfx::Color to_gfx_color(rgb_color color)
  {
      return Gfx::Color(color.red, color.green, color.blue, color.alpha);
-@@ -73,9 +77,16 @@ WebViewBridge::WebViewBridge(Gfx::IntSize initial_viewport)
+@@ -77,9 +81,16 @@ WebViewBridge::WebViewBridge(Gfx::IntSize initial_viewport, WebView::IsPrivate i
  
      on_ready_to_paint = [this] { present_front_bitmap(); };
      on_page_background_color_change = [this](Gfx::Color color) {
@@ -414,7 +414,7 @@ index 572af6afea..ce5f66ea03 100644
          }
          m_present_needs_full_copy = true;
          post_frame_ready();
-@@ -104,6 +115,18 @@ void WebViewBridge::did_accept_presented_backing_store(i32, Gfx::IntRect damage_
+@@ -140,6 +151,18 @@ void WebViewBridge::did_accept_presented_backing_store(i32, Gfx::IntRect damage_
  // (ViewImplementation.cpp:205-207), so nothing writes to it during the copy. The window thread only ever reads the
  // copy. Zero-copy is not possible: cross-team clone_area needs B_CLONEABLE_AREA (src/system/kernel/vm/vm.cpp:2540)
  // and the backing store is shm_open+mmap memory (LibCore/System.cpp:238-251).
@@ -433,7 +433,7 @@ index 572af6afea..ce5f66ea03 100644
  void WebViewBridge::present_front_bitmap()
  {
      VERIFY(Application::is_core_thread());
-@@ -139,13 +162,72 @@ void WebViewBridge::present_front_bitmap()
+@@ -175,13 +198,72 @@ void WebViewBridge::present_front_bitmap()
              m_present_needs_full_copy = true;
          }
  
@@ -512,7 +512,7 @@ index 572af6afea..ce5f66ea03 100644
      m_pending_damage = {};
      m_present_needs_full_copy = false;
 diff --git a/UI/Haiku/WebViewBridge.h b/UI/Haiku/WebViewBridge.h
-index ee9067c761..74a6aa3aca 100644
+index 944ae5f2fd..a1a56b8c77 100644
 --- a/UI/Haiku/WebViewBridge.h
 +++ b/UI/Haiku/WebViewBridge.h
 @@ -8,6 +8,7 @@

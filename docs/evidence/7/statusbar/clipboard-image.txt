@@ -1,0 +1,18 @@
+Rich/image clipboard — Translation Kit path verification (Graviton Haiku builder)
+
+The engine's "Copy Image" action writes `insert_clipboard_entry({ "image/png", bytes })`,
+which reaches Application::insert_clipboard_item(). That method writes every MIME
+representation to BClipboard and, for image/png, additionally decodes the PNG with the
+Translation Kit and stores the archived BBitmap under "image/bitmap" so native Haiku apps
+(ShowImage, WonderBrush) can paste a copied image.
+
+The exact primitive is confirmed on the box (clipmech, built -lbe -ltranslation, run with
+TARGET_SCREEN=10900 to join the live app_server clipboard):
+
+    decoded bitmap 1200x760
+    === clipboard fields ===
+      'image/png'     type=EMIM  bytes=60394      # engine's Copy Image representation
+      'image/bitmap'  type=GGSM  bytes=3648298    # archived BBitmap this change adds (B_MESSAGE_TYPE)
+
+type codes: EMIM = B_MIME_TYPE (raw bytes), GGSM = B_MESSAGE_TYPE (an archived BBitmap,
+which is what ShowImage/WonderBrush read from the clipboard on paste).
