@@ -23,7 +23,7 @@
 #include <LibWebView/Autocomplete.h>
 
 #include <LibGfx/Point.h>
-#include <LibWebView/Menu.h>
+#include <LibWebView/ContextMenuRequest.h>
 
 namespace Web::HTML {
 struct FileFilter;
@@ -89,12 +89,14 @@ public:
     // Toggle the page's mute state from the tab strip speaker glyph; republishes the audio indicator.
     void toggle_mute();
 
-    // Activate the index-th action (pre-order) of one of the engine's context menus, from a BPopUpMenu selection.
+    // Run the context-menu action the window's BPopUpMenu selection picked. index is the slot the most recent
+    // handle_context_menu_request() assigned; kind is carried for wire compatibility with the window's reply and is
+    // not used (a tab shows one context menu at a time, so the index alone resolves the action).
     void activate_context_menu_action(ContextMenuKind, i32 index);
 
     // Back/forward long-press (or right-click) menus. direction is -1 (back) or +1 (forward); x/y is the screen
     // point the window should drop the menu at, carried round-trip so the reply can place it. Builds the menu from
-    // this tab's session history (ViewImplementation::session_history_traversal_menu_items) and sends it to the
+    // this tab's session history (ViewImplementation::session_history_traversal_items) and sends it to the
     // window as kMsgHistoryMenu. traverse_history_to_step() answers a chosen item.
     void request_history_menu(i32 direction, float x, float y);
     void traverse_history_to_step(i32 step);
@@ -111,11 +113,13 @@ private:
     };
 
     void install_view_callbacks();
-    void install_context_menu(ContextMenuKind);
-    WebView::Menu& context_menu_for(ContextMenuKind);
-    void request_context_menu(ContextMenuKind, Gfx::IntPoint widget_position);
-    void serialize_menu_level(WebView::Menu&, BMessage&, i32& counter);
-    static bool activate_menu_level(WebView::Menu&, i32 target, i32& counter);
+    // Build a native context menu from one WebView::ContextMenuRequest. The engine no longer hands the chrome a
+    // prebuilt WebView::Menu (the Action/Menu data model was removed upstream, commit f459ca4394); instead the view
+    // reports a populated ContextMenuRequest through ViewImplementation::did_request_context_menu, which WebViewBridge
+    // forwards here via on_context_menu_request. This serialises an item tree into a BMessage the window turns into a
+    // BPopUpMenu, and records a parallel action closure per item in m_context_menu_actions; a selection posts back to
+    // activate_context_menu_action on this (Core) thread. Models UI/Qt/ContextMenus.cpp.
+    void handle_context_menu_request(WebView::ContextMenuRequest const&);
     void send(BMessage&);
     void publish_title();
     ByteString display_title();
@@ -156,6 +160,14 @@ private:
 
     WebView::Autocomplete* m_autocomplete { nullptr };
     u64 m_autocomplete_token { 0 };
+
+    // Action closures for the context menu currently shown, indexed by the "index" the window posts back.
+    Vector<Function<void()>> m_context_menu_actions;
+    // The engine's request id for the open native <select> dropdown, threaded back into select_dropdown_closed().
+    u64 m_select_dropdown_request_id { 0 };
+    // Whether the page is currently playing audio, tracked from on_tab_indicator_change(PlayingAudio, visible), which
+    // replaced the removed on_audio_play_state_changed callback.
+    bool m_audio_playing { false };
 
     HashMap<u64, Function<void(bool)>> m_pending_external_url_requests;
     u64 m_next_external_url_id { 1 };
