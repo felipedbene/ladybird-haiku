@@ -1,0 +1,84 @@
+Haiku arm64 support for the upstream Rust LibWasm engine (Step 5, #47).
+
+Upstream bc27e72565 replaced the C++ Cranelift Wasm engine with a Rust engine.
+Its memory32 out-of-bounds traps are produced by a SIGSEGV/SIGBUS handler that
+turns a fault in the guard region into a Wasm trap -- the bytecode interpreter
+relies on this, not only the optimizing JIT (Store::create() always calls
+install_fault_handler()).
+
+Libraries/LibWasm/Engine/src/runtime/interpreter.rs defines instruction_pointer()
+with cfg arms only for linux/macos x {x86_64, aarch64}. On haiku+aarch64 no arm
+matches, so the function has no body and libwasm_engine fails to compile
+(E0425). Add the Haiku arm. The libc crate exposes no ucontext_t for *-haiku, so
+the arm mirrors the kernel headers: struct vregs (headers/posix/arch/arm64/
+signal.h) and ucontext_t (headers/posix/signal.h: uc_link, uc_sigmask, uc_stack,
+uc_mcontext). The arm64 resume address is elr -- the same field the retired C++
+CraneliftBridge Haiku hunk used. Field order/types are taken from the headers so
+the compiler derives the offsets; verified on hrev59996 that uc_mcontext sits at
+offset 48 and vregs.elr at 256.
+
+The Wasm optimizing JIT stays off on Haiku (the enable cfg in jit.rs excludes
+haiku+aarch64), so jit::redirect_fault keeps its existing non-linux/macos
+catch-all (returns false) and needs no arm; all Wasm runs on the interpreter.
+
+This patch applies on top of recipe/patches/ladybird-haiku.patch.
+
+Refs #47
+---
+ .../LibWasm/Engine/src/runtime/interpreter.rs      | 43 ++++++++++++++++++++++
+ 1 file changed, 43 insertions(+)
+
+diff --git a/Libraries/LibWasm/Engine/src/runtime/interpreter.rs b/Libraries/LibWasm/Engine/src/runtime/interpreter.rs
+index 437d65fc284..2a01270c43b 100644
+--- a/Libraries/LibWasm/Engine/src/runtime/interpreter.rs
++++ b/Libraries/LibWasm/Engine/src/runtime/interpreter.rs
+@@ -208,6 +208,49 @@ mod fault {
+         }
+     }
+ 
++    // Haiku arm64: libc exposes no ucontext_t for *-haiku, so mirror the kernel
++    // headers. struct vregs is <arch/arm64/signal.h>; ucontext_t is <signal.h>
++    // (uc_link, uc_sigmask, uc_stack, uc_mcontext). The arm64 resume address is
++    // elr. Measured on hrev59996: uc_mcontext at offset 48, vregs.elr at 256.
++    #[cfg(all(target_os = "haiku", target_arch = "aarch64"))]
++    #[allow(dead_code)]
++    #[repr(C)]
++    struct HaikuVregs {
++        x: [u64; 30],
++        lr: u64,
++        sp: u64,
++        elr: u64,
++        spsr: u64,
++        fp_q: [u128; 32],
++        fpsr: u32,
++        fpcr: u32,
++    }
++    #[cfg(all(target_os = "haiku", target_arch = "aarch64"))]
++    #[allow(dead_code)]
++    #[repr(C)]
++    struct HaikuStack {
++        ss_sp: *mut libc::c_void,
++        ss_size: usize,
++        ss_flags: i32,
++    }
++    #[cfg(all(target_os = "haiku", target_arch = "aarch64"))]
++    #[allow(dead_code)]
++    #[repr(C)]
++    struct HaikuUcontext {
++        uc_link: *mut HaikuUcontext,
++        uc_sigmask: u64,
++        uc_stack: HaikuStack,
++        uc_mcontext: HaikuVregs,
++    }
++
++    #[cfg(all(target_os = "haiku", target_arch = "aarch64"))]
++    unsafe fn instruction_pointer(context: *mut libc::c_void) -> *mut usize {
++        unsafe {
++            let context = context.cast::<HaikuUcontext>();
++            (&raw mut (*context).uc_mcontext.elr).cast()
++        }
++    }
++
+     unsafe fn forward(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+         unsafe {
+             let previous = if signal == libc::SIGSEGV {

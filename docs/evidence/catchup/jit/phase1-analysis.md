@@ -135,3 +135,44 @@ page size: sysconf(_SC_PAGESIZE)
 3. Fix compile/test failures in the patch (expected: the `instruction_pointer` Haiku arm, and
    possibly the `MAP_NORESERVE` constant / large reservation).
 4. Record JS JIT state.
+
+## Phase 1 results on hardware (lbcu-jit-1, c9g.8xlarge, hrev59996, rustc nightly 2026-10-12)
+
+Two Haiku changes were needed in `interpreter.rs`, both carried in
+`recipe/patches/ladybird-wasm-haiku.patch`:
+
+1. **Fault handler would not compile.** Unpatched, `libwasm_engine` fails with
+   `E0425: cannot find function instruction_pointer` (interpreter.rs:238) on
+   `aarch64-unknown-haiku` — no cfg arm matched (evidence 01). The Haiku arm then hit
+   `E0425: cannot find type ucontext_t in crate libc`: the `libc` crate exposes no
+   `ucontext_t` for `*-haiku`. Fixed by mirroring the kernel headers (`struct vregs`,
+   `ucontext_t`) in the patch and reading `uc_mcontext.elr`. C probe on the box
+   confirmed `uc_mcontext` at offset 48 and `vregs.elr` at 256, `sizeof(vregs)=800`.
+
+2. **Engine refused to start: `needs CPU features this machine lacks: rdm`.**
+   `check_cpu_features()` uses `is_aarch64_feature_detected!`, which has no HWCAP/
+   getaux channel on Haiku and reports LSE/RDM absent, so the engine aborts at startup
+   (not just in tests — it would block `wasm`/`js` too). Fixed with a Haiku arm that
+   trusts the build target (the DeBeOS arm64 builder targets Graviton/Neoverse, which
+   has NEON+LSE+RDM, and the port runs only there).
+
+With the patch, the full `libwasm_engine` suite passes on Haiku arm64 (evidence 02):
+- lib 21/21; `tests/execution.rs` 18/18 (incl. `traps` → OOB load is
+  `Trap::MemoryOutOfBounds`; `checks_bounds_of_other_memories_and_memory64`;
+  `traps_on_ranges_that_wrap_around`);
+- **`tests/fault_stress.rs::out_of_bounds_accesses_trap_while_memories_come_and_go`
+  passes (15.4s)** — the direct proof that the SIGSEGV/SIGBUS handler + the Haiku
+  `uc_mcontext.elr` arm turn guard-region faults into Wasm traps, not crashes, under
+  concurrent reserve/grow/release;
+- `side_table` 9, `validation` 2, `wasi` 5, `fixtures` 1. Zero failures.
+
+The `MAP_NORESERVE` risk flagged for §1/§4 did **not** materialize: the `libc` crate
+defines `MAP_NORESERVE` for `*-haiku` and the 8 GiB `PROT_NONE` reservation + `mprotect`
+commit works (the memory tests allocate and grow memory32 reservations).
+
+Div-by-zero: `i32.div_s` by zero is a software check in the interpreter (no platform
+dependency), so it traps on Haiku the same as everywhere; proven end-to-end by
+`check-wasm-jit.sh` against `bin/wasm` in Phase 2.
+
+JS JIT state: determined from the `libjs_jit` / `libwasm_jit` compiler-crate test
+suites on Haiku arm64 — see evidence 03.
