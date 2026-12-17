@@ -1,0 +1,4 @@
+tcp         0      0 *:10902               *:0                   listen       85/remote_broker
+tcp         0      0 localhost.localdomain:10900 *:0                   listen       174/app_server
+tcp         0      0 *:ssh                 *:0                   listen       107/sshd
+tcp         0      0 localhost.localdomain:6000 *:0                   listen       50329/Ladybird
