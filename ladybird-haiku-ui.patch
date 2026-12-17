@@ -1385,14 +1385,14 @@ index 0000000000..5547747609
 +    int percent = static_cast<int>(zoom_level * 100.0 + 0.5);
 +    if (percent == 100) {
 +        m_zoom_indicator->SetText("");
-+        if (!m_zoom_indicator->IsHidden())
++        if (!m_zoom_indicator->IsHidden(m_zoom_indicator))
 +            m_zoom_indicator->Hide();
 +        return;
 +    }
 +    BString label;
 +    label << percent << "%";
 +    m_zoom_indicator->SetText(label.String());
-+    if (m_zoom_indicator->IsHidden())
++    if (m_zoom_indicator->IsHidden(m_zoom_indicator))
 +        m_zoom_indicator->Show();
 +}
 +
@@ -2052,7 +2052,7 @@ index 0000000000..5547747609
 +    m_fullscreen = true;
 +    m_restore_frame = Frame();
 +    m_restore_look = Look();
-+    if (m_chrome && !m_chrome->IsHidden())
++    if (m_chrome && !m_chrome->IsHidden(m_chrome))
 +        m_chrome->Hide();
 +    SetLook(B_NO_BORDER_WINDOW_LOOK);
 +    BScreen screen(this);
@@ -2073,7 +2073,7 @@ index 0000000000..5547747609
 +        return;
 +    m_fullscreen = false;
 +    SetLook(m_restore_look);
-+    if (m_chrome && m_chrome->IsHidden())
++    if (m_chrome && m_chrome->IsHidden(m_chrome))
 +        m_chrome->Show();
 +    MoveTo(m_restore_frame.left, m_restore_frame.top);
 +    ResizeTo(m_restore_frame.Width(), m_restore_frame.Height());
@@ -2096,9 +2096,9 @@ index 0000000000..5547747609
 +        state.crash_overlay->MoveTo(0, 0);
 +        state.crash_overlay->ResizeTo(state.page_view->Bounds().Width(), state.page_view->Bounds().Height());
 +        state.crash_overlay->set_failed_url(state.crash_url.characters());
-+        if (state.crash_overlay->IsHidden())
++        if (state.crash_overlay->IsHidden(state.crash_overlay))
 +            state.crash_overlay->Show();
-+    } else if (state.crash_overlay != nullptr && !state.crash_overlay->IsHidden()) {
++    } else if (state.crash_overlay != nullptr && !state.crash_overlay->IsHidden(state.crash_overlay)) {
 +        state.crash_overlay->Hide();
 +    }
 +}
@@ -2535,12 +2535,12 @@ index 0000000000..5547747609
 +        show_find_bar();
 +        return;
 +    case kMsgCmdFindNext:
-+        if (m_find_bar->IsHidden())
++        if (m_find_bar->IsHidden(m_find_bar))
 +            show_find_bar();
 +        post_to_current_tab([](Tab& tab) { tab.find_in_page_next(); });
 +        return;
 +    case kMsgCmdFindPrevious:
-+        if (m_find_bar->IsHidden())
++        if (m_find_bar->IsHidden(m_find_bar))
 +            show_find_bar();
 +        post_to_current_tab([](Tab& tab) { tab.find_in_page_previous(); });
 +        return;
@@ -2558,7 +2558,7 @@ index 0000000000..5547747609
 +            it->value.find_has_result = has;
 +            it->value.find_current = current;
 +            it->value.find_total = total;
-+            if (is_current && m_find_bar != nullptr && !m_find_bar->IsHidden())
++            if (is_current && m_find_bar != nullptr && !m_find_bar->IsHidden(m_find_bar))
 +                m_find_bar->update_result(has, current, total);
 +        }
 +        return;
@@ -2735,7 +2735,7 @@ index 0000000000..5547747609
 +    if (it == m_tabs.end())
 +        return;
 +    it->value.find_open = true;
-+    if (m_find_bar->IsHidden())
++    if (m_find_bar->IsHidden(m_find_bar))
 +        m_find_bar->Show();
 +    m_find_bar->set_query(it->value.find_query);
 +    m_find_bar->set_match_case(it->value.find_match_case);
@@ -2754,7 +2754,7 @@ index 0000000000..5547747609
 +            it->value.find_has_result = false;
 +        }
 +    }
-+    if (m_find_bar != nullptr && !m_find_bar->IsHidden())
++    if (m_find_bar != nullptr && !m_find_bar->IsHidden(m_find_bar))
 +        m_find_bar->Hide();
 +    // Drop the engine's highlight and hand key focus back to the page.
 +    post_to_current_tab([](Tab& tab) { tab.find_in_page_end(); });
@@ -2789,7 +2789,7 @@ index 0000000000..5547747609
 +    if (m_find_bar == nullptr)
 +        return;
 +    if (!m_current_tab_id.has_value()) {
-+        if (!m_find_bar->IsHidden())
++        if (!m_find_bar->IsHidden(m_find_bar))
 +            m_find_bar->Hide();
 +        return;
 +    }
@@ -2797,12 +2797,12 @@ index 0000000000..5547747609
 +    if (it == m_tabs.end())
 +        return;
 +    if (it->value.find_open) {
-+        if (m_find_bar->IsHidden())
++        if (m_find_bar->IsHidden(m_find_bar))
 +            m_find_bar->Show();
 +        m_find_bar->set_query(it->value.find_query);
 +        m_find_bar->set_match_case(it->value.find_match_case);
 +        m_find_bar->update_result(it->value.find_has_result, it->value.find_current, it->value.find_total);
-+    } else if (!m_find_bar->IsHidden()) {
++    } else if (!m_find_bar->IsHidden(m_find_bar)) {
 +        m_find_bar->Hide();
 +    }
 +}
@@ -2843,9 +2843,9 @@ index 0000000000..5547747609
 +    m_bookmarks_bar_visible = message.GetBool("bar_visible", m_bookmarks_bar_visible);
 +    if (m_bookmarks_bar != nullptr) {
 +        m_bookmarks_bar->set_entries(m_bookmarks);
-+        if (m_bookmarks_bar_visible && m_bookmarks_bar->IsHidden())
++        if (m_bookmarks_bar_visible && m_bookmarks_bar->IsHidden(m_bookmarks_bar))
 +            m_bookmarks_bar->Show();
-+        else if (!m_bookmarks_bar_visible && !m_bookmarks_bar->IsHidden())
++        else if (!m_bookmarks_bar_visible && !m_bookmarks_bar->IsHidden(m_bookmarks_bar))
 +            m_bookmarks_bar->Hide();
 +    }
 +    if (m_bookmarks_manager_open && m_bookmarks_manager.IsValid()) {
@@ -2870,9 +2870,9 @@ index 0000000000..5547747609
 +{
 +    m_bookmarks_bar_visible = !m_bookmarks_bar_visible;
 +    if (m_bookmarks_bar != nullptr) {
-+        if (m_bookmarks_bar_visible && m_bookmarks_bar->IsHidden())
++        if (m_bookmarks_bar_visible && m_bookmarks_bar->IsHidden(m_bookmarks_bar))
 +            m_bookmarks_bar->Show();
-+        else if (!m_bookmarks_bar_visible && !m_bookmarks_bar->IsHidden())
++        else if (!m_bookmarks_bar_visible && !m_bookmarks_bar->IsHidden(m_bookmarks_bar))
 +            m_bookmarks_bar->Hide();
 +    }
 +    bool visible = m_bookmarks_bar_visible;
@@ -8478,7 +8478,7 @@ index 0000000000..432c723856
 +        if (!m_has_overflow && x + widths[i] <= limit) {
 +            m_buttons[i]->MoveTo(x, 2.0f);
 +            m_buttons[i]->ResizeTo(widths[i], item_height);
-+            if (m_buttons[i]->IsHidden())
++            if (m_buttons[i]->IsHidden(m_buttons[i]))
 +                m_buttons[i]->Show();
 +            x += widths[i] + kPad;
 +        } else {
@@ -8486,7 +8486,7 @@ index 0000000000..432c723856
 +                m_has_overflow = true;
 +                m_first_overflow = i;
 +            }
-+            if (!m_buttons[i]->IsHidden())
++            if (!m_buttons[i]->IsHidden(m_buttons[i]))
 +                m_buttons[i]->Hide();
 +        }
 +    }
@@ -8501,9 +8501,9 @@ index 0000000000..432c723856
 +        }
 +        m_overflow->MoveTo(x, 2.0f);
 +        m_overflow->ResizeTo(overflow_width, item_height);
-+        if (m_overflow->IsHidden())
++        if (m_overflow->IsHidden(m_overflow))
 +            m_overflow->Show();
-+    } else if (m_overflow != nullptr && !m_overflow->IsHidden()) {
++    } else if (m_overflow != nullptr && !m_overflow->IsHidden(m_overflow)) {
 +        m_overflow->Hide();
 +    }
 +
@@ -9566,9 +9566,9 @@ index 0000000000..fcbd714e83
 +void DownloadsWindow::update_empty_label()
 +{
 +    bool empty = m_list->CountItems() == 0;
-+    if (empty && m_empty->IsHidden())
++    if (empty && m_empty->IsHidden(m_empty))
 +        m_empty->Show();
-+    else if (!empty && !m_empty->IsHidden())
++    else if (!empty && !m_empty->IsHidden(m_empty))
 +        m_empty->Hide();
 +}
 +
