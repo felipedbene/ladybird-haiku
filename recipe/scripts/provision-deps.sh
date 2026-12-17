@@ -96,9 +96,10 @@ cmake -G Ninja -DCMAKE_INSTALL_PREFIX=$PREFIX \
   -DFASTFLOAT_TEST=OFF -DFASTFLOAT_INSTALL=ON ..
 ninja install
 
-# 3. simdutf -- build the static lib + its CMake config package.
+# 3. simdutf 9.5.0 -- build the static lib + its CMake config package. Pinned to
+#    the version Ladybird 2026.51.1's vcpkg manifest overrides to (was 9.1.0).
 cd /boot/home && rm -rf simdutf
-git clone --depth 1 --template= https://github.com/simdutf/simdutf.git
+git clone --depth 1 --template= -b v9.5.0 https://github.com/simdutf/simdutf.git
 cd simdutf && mkdir build && cd build
 cmake -G Ninja -DCMAKE_INSTALL_PREFIX=$PREFIX -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
@@ -107,12 +108,14 @@ cmake -G Ninja -DCMAKE_INSTALL_PREFIX=$PREFIX -DCMAKE_BUILD_TYPE=Release \
   -DSIMDUTF_BENCHMARKS=OFF -DSIMDUTF_CXX_STANDARD=20 ..
 ninja && ninja install
 
-# 3b. simdjson 5.0.2 -- matches the repo's runtime package, and the version
-#     pkgconfig/simdjson.pc declares. THREADS_ENABLED to match that .pc's
+# 3b. simdjson 5.1.1 -- the version Ladybird 2026.51.1's vcpkg manifest overrides
+#     to (was 4.6.4 at the old pin, 5.0.2 built here before). Built from source
+#     rather than the DeBeOS repo's simdjson_devel, which lags its own runtime
+#     package. THREADS_ENABLED to match pkgconfig/simdjson.pc's
 #     -DSIMDJSON_THREADS_ENABLED=1, or the header and the lib disagree about
 #     simdjson::dom::parser's layout.
 cd /boot/home && rm -rf simdjson-src
-git clone --depth 1 --template= -b v5.0.2 https://github.com/simdjson/simdjson.git simdjson-src
+git clone --depth 1 --template= -b v5.1.1 https://github.com/simdjson/simdjson.git simdjson-src
 cd simdjson-src && mkdir build && cd build
 cmake -G Ninja -DCMAKE_INSTALL_PREFIX=$PREFIX -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \

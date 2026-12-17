@@ -79,16 +79,21 @@ that fail — see "Monospace fonts" below.
 | Component | Version / ref | Notes |
 |---|---|---|
 | Builder | `c7g.8xlarge`, DeBeOS/Haiku arm64 (`hrev59996`) | native build, no cross |
-| Ladybird | commit `90998c5d` | `LibJS: Read the cloned source in TypedArray.prototype.set` |
-| Skia | `chrome/m148` (`13ffba253f`) | CPU raster, Ganesh no-GPU |
-| libpng | `1.6.53` + APNG patch + arch patch | APNG required by LibImageDecoders; arch patch so the NEON paths are compiled, not just referenced |
-| ICU | **78.3 from source**, into `lbdeps/icu78` | mandatory: LibUnicode uses ICU 78 C++ internals, so relaxing the pin to the system icu74 does not compile |
-| ffmpeg | `n7.1` | real devel build (repo ships none) |
-| libtommath | `1.3.0`, `-D__STDC_IEC_559__` | needs `mp_expt_n` (repo image had 1.2.0); the macro is what makes `mp_set_double` exist under clang |
+| Ladybird | release tag `2026.51.1` (`e73588885f`, 2026-12-17) | catch-up from the old `90998c5d` pin; a tested release point |
+| Skia | `chrome/m148` (`13ffba253f`), DeBeOS port rev #4 | CPU raster, Ganesh no-GPU; source ref unchanged, port revision bumped |
+| libpng | `1.6.53` + APNG patch + arch patch | the 2026.51.1 manifest drops `libpng[apng]`; retained until configure on the new tag is confirmed not to require `PNG_APNG_SUPPORTED` (issue #43) |
+| ICU | **78.3 from source**, into `lbdeps/icu78` | unchanged by the catch-up; LibUnicode uses ICU 78 C++ internals, so relaxing the pin to the system icu74 does not compile |
+| ffmpeg | **9.1** (wg:media) | staged by wg:media under `staging/ladybird-catchup/media/`; the catch-up manifest moves to 9.1 (adds `opus`, `vpx`, drops the `avformat` feature). Core bring-up runs with media disabled until it lands |
+| libyuv | new (wg:media) | new dependency in the 2026.51.1 manifest; owned by wg:media |
+| llvm-libc | new | new dependency in the 2026.51.1 manifest |
+| libtommath | `1.3.0`, `-D__STDC_IEC_559__` | the 2026.51.1 manifest drops `libtommath`; retained until configure confirms it is unused (issue #43) |
 | libavif | `1.4.2` from source | repo has 0.9.3, which has no `avifDecoder::repetitionCount` (DeBeOS #731) |
 | FastFloat | `v8.3.1` | header-only |
-| simdutf | from source | built static, CXX_STANDARD=20 |
-| simdjson | `5.0.2` (`simdjson_devel`) | from DeBeOS repo |
+| simdutf | `9.5.0` from source | was 9.1.0; built static, CXX_STANDARD=20 |
+| simdjson | `5.1.1` from source | was 4.6.4 at the old pin; built from source (repo `simdjson_devel` lags) |
+| curl | `8.24.0` | from DeBeOS repo (`curl_devel`); manifest override was 8.21.0 |
+| sqlite3 | `3.54.1` | from DeBeOS repo (`sqlite_devel`); manifest override was 3.53.3 |
+| libjpeg-turbo | `3.2.1` | from DeBeOS repo (`libjpeg_turbo_devel`); manifest override was 3.2.0 |
 | wuffs | `v0.3.3` | single-file header |
 | clang | `21.1.8` (`llvm21_clang`) | C++23, targets `aarch64-unknown-haiku` |
 | gcc | `13.3.0` | used as the Haiku link driver (see below) |
@@ -102,13 +107,27 @@ the whole sequence in order, each phase logging to `$LOGDIR/<phase>.log` and
 printing a `SENTINEL_<phase>_OK` line, so a detached run can be polled without
 a live SSH session. It also encodes the ordering constraints that are easy to
 get wrong by hand (the ffmpeg shims must be replaced before LibMedia links;
-Skia must exist before configure). Individual phases:
+Skia must exist before configure).
+
+`run-wall-build.sh core` is the catch-up headless bring-up: it stops at
+`corelink` (M2 = `WebContent`, `RequestServer`, `ImageDecoder`, `headless-shot`
+link) with media disabled. `run-wall-build.sh all` is the full native-chrome
+path (run with `HAIKU_UI=ON`). Individual phases:
 
 ```
-toolchain deps png icu ffmpeg lb skiafetch skiabuild pc configure build
-tommath avif          # re-runs of `deps` subsets, for iterating on one dep
-lbpatch               # re-apply the Haiku patch without re-cloning
+toolchain deps icu ffmpeg lb skiafetch skiabuild pc configure corelink build pdfjs
+avif                  # re-run of a `deps` subset, for iterating on one dep
+lbpatch               # re-apply the Haiku patch stack without re-cloning
 ```
+
+`phase_lbpatch` applies `patches/ladybird-haiku.patch` first, then any of
+`ladybird-services-haiku.patch`, `ladybird-wasm-haiku.patch`,
+`ladybird-audio-haiku.patch`, `ladybird-haiku-ui.patch` present under
+`patches/`, in that order — other groups drop a file in and nothing here
+changes. The Cranelift/WasmCompiler phases (`craneliftcheck`, `wasmjit`,
+`run-craneliftB.sh`) were removed with upstream commit `bc27e72565`; the
+replacement Rust Wasm / LibJS JIT checks ride in on `ladybird-wasm-haiku.patch`
+(wg:jit).
 
 The by-hand sequence it replaces, run natively on the builder as `baron` from
 `/boot/home`:
