@@ -78,8 +78,16 @@ PageView port compiles.
   chrome should show playback state, that hook is theirs to define.
 
 ## Phase 2 (when unblocked)
-Launch `lbcu-chrome-1` (c9g.16xlarge, --disk 200) with
-`/Users/benfelip/Projects/Haiku-Graviton/graviton/scripts/haiku-launch`, restore
-the core tree, apply core + processes + this UI patch + 622, build `bin/Ladybird`,
-and re-run the evidence flows in `docs/evidence/6`, `7`, `10`–`15` on a real
-Haiku screen. Stage artifacts to S3 before terminating the box.
+Launch method (coordinator steer, 2026-12-17): launch `lbcu-chrome-1` from
+**Warm AMI #2** — the id recorded by wg:core at M2 in
+`s3://haiku-graviton-668984504585-us-east-2/staging/ladybird-catchup/core/WARM_AMI`
+(one line) — as **`c9g.24xlarge`**, via
+`/Users/benfelip/Projects/Haiku-Graviton/graviton/scripts/haiku-launch --ami <id> --disk 300`.
+This replaces the tarball restore (tarball stays optional). Then apply
+core + processes + this UI patch + 622, build `bin/Ladybird`, and re-run the
+evidence flows in `docs/evidence/6`, `7`, `10`–`15` on a real Haiku screen.
+Stage artifacts to S3 before terminating the box.
+
+Gate still closed as of 2026-12-17 14:47 CST: `catchup/core` has only the
+pin-move commit (`3adfd8e`), no M2 milestone, and the `WARM_AMI` marker is not
+yet in S3. Phase 2 cannot start until core records M2 + the warm AMI.
