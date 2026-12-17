@@ -730,10 +730,10 @@ index 0000000..ffc942c
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..6008a2b287
+index 00000000000..b7a705a9c0b
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,748 @@
+@@ -0,0 +1,869 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -746,6 +746,7 @@ index 0000000000..6008a2b287
 +#include <UI/Haiku/BrowserWindow.h>
 +#include <UI/Haiku/CrashOverlay.h>
 +#include <UI/Haiku/Dialogs.h>
++#include <UI/Haiku/FindBar.h>
 +#include <UI/Haiku/Messages.h>
 +#include <UI/Haiku/PageView.h>
 +#include <UI/Haiku/Tab.h>
@@ -858,9 +859,14 @@ index 0000000000..6008a2b287
 +            .Add(m_new_tab_button)
 +        .End();
 +
++    m_find_bar = new FindBar();
++
 +    BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
 +        .Add(m_chrome)
++        .Add(m_find_bar)
 +        .Add(pages_view, 1.0f);
++
++    m_find_bar->Hide(); // shown on Command+F (kMsgCmdFindInPage)
 +
 +    // Command+W closes the current tab rather than the window (BWindow binds it to B_QUIT_REQUESTED by default,
 +    // src/kits/interface/Window.cpp:2829). Command+Q is left to BWindow, which forwards it to be_app.
@@ -987,6 +993,7 @@ index 0000000000..6008a2b287
 +    }
 +    if (activate_window)
 +        Activate(true);
++    apply_find_state_to_bar();
 +}
 +
 +void BrowserWindow::set_location_text(ByteString const& url)
@@ -1458,8 +1465,122 @@ index 0000000000..6008a2b287
 +        post_to_current_tab([input = input.release_value()](Tab& tab) { tab.navigate_from_user_input(input); });
 +        return;
 +    }
++
++    // ---- Find in page (issue #7) ----
++    case kMsgCmdFindInPage:
++        show_find_bar();
++        return;
++    case kMsgCmdFindNext:
++        if (m_find_bar->IsHidden())
++            show_find_bar();
++        post_to_current_tab([](Tab& tab) { tab.find_in_page_next(); });
++        return;
++    case kMsgCmdFindPrevious:
++        if (m_find_bar->IsHidden())
++            show_find_bar();
++        post_to_current_tab([](Tab& tab) { tab.find_in_page_previous(); });
++        return;
++    case kMsgFindQueryChanged:
++        find_query_changed();
++        return;
++    case kMsgFindClose:
++        hide_find_bar();
++        return;
++    case kMsgFindResult:
++        if (auto it = m_tabs.find(tab_id); it != m_tabs.end()) {
++            bool has = message->GetBool("has", false);
++            i64 current = message->GetInt64("current", 0);
++            i64 total = message->GetInt64("total", -1);
++            it->value.find_has_result = has;
++            it->value.find_current = current;
++            it->value.find_total = total;
++            if (is_current && m_find_bar != nullptr && !m_find_bar->IsHidden())
++                m_find_bar->update_result(has, current, total);
++        }
++        return;
++
 +    default:
 +        BWindow::MessageReceived(message);
++    }
++}
++
++void BrowserWindow::show_find_bar()
++{
++    if (!m_current_tab_id.has_value())
++        return;
++    auto it = m_tabs.find(*m_current_tab_id);
++    if (it == m_tabs.end())
++        return;
++    it->value.find_open = true;
++    if (m_find_bar->IsHidden())
++        m_find_bar->Show();
++    m_find_bar->set_query(it->value.find_query);
++    m_find_bar->set_match_case(it->value.find_match_case);
++    m_find_bar->update_result(it->value.find_has_result, it->value.find_current, it->value.find_total);
++    m_find_bar->focus_field();
++    // Re-run any stored query so the match count reflects the page as it is now.
++    if (!it->value.find_query.is_empty())
++        find_query_changed();
++}
++
++void BrowserWindow::hide_find_bar()
++{
++    if (m_current_tab_id.has_value()) {
++        if (auto it = m_tabs.find(*m_current_tab_id); it != m_tabs.end()) {
++            it->value.find_open = false;
++            it->value.find_has_result = false;
++        }
++    }
++    if (m_find_bar != nullptr && !m_find_bar->IsHidden())
++        m_find_bar->Hide();
++    // Drop the engine's highlight and hand key focus back to the page.
++    post_to_current_tab([](Tab& tab) { tab.find_in_page_end(); });
++    if (m_current_tab_id.has_value()) {
++        if (auto it = m_tabs.find(*m_current_tab_id); it != m_tabs.end())
++            it->value.page_view->MakeFocus(true);
++    }
++}
++
++void BrowserWindow::find_query_changed()
++{
++    if (!m_current_tab_id.has_value() || m_find_bar == nullptr)
++        return;
++    auto it = m_tabs.find(*m_current_tab_id);
++    if (it == m_tabs.end())
++        return;
++    auto query = m_find_bar->query();
++    auto match_case = m_find_bar->match_case();
++    it->value.find_query = query;
++    it->value.find_match_case = match_case;
++    if (query.is_empty()) {
++        it->value.find_has_result = false;
++        m_find_bar->update_result(false, 0, -1);
++        post_to_current_tab([](Tab& tab) { tab.find_in_page_end(); });
++        return;
++    }
++    post_to_current_tab([query, match_case](Tab& tab) { tab.find_in_page(query, match_case); });
++}
++
++void BrowserWindow::apply_find_state_to_bar()
++{
++    if (m_find_bar == nullptr)
++        return;
++    if (!m_current_tab_id.has_value()) {
++        if (!m_find_bar->IsHidden())
++            m_find_bar->Hide();
++        return;
++    }
++    auto it = m_tabs.find(*m_current_tab_id);
++    if (it == m_tabs.end())
++        return;
++    if (it->value.find_open) {
++        if (m_find_bar->IsHidden())
++            m_find_bar->Show();
++        m_find_bar->set_query(it->value.find_query);
++        m_find_bar->set_match_case(it->value.find_match_case);
++        m_find_bar->update_result(it->value.find_has_result, it->value.find_current, it->value.find_total);
++    } else if (!m_find_bar->IsHidden()) {
++        m_find_bar->Hide();
 +    }
 +}
 +
@@ -1484,10 +1605,10 @@ index 0000000000..6008a2b287
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000000..a15d621f71
+index 00000000000..551ccc4fd29
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,125 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1516,6 +1637,7 @@ index 0000000000..a15d621f71
 +namespace Ladybird {
 +
 +class CrashOverlay;
++class FindBar;
 +class PageView;
 +class Tab;
 +class TabStrip;
@@ -1544,6 +1666,15 @@ index 0000000000..a15d621f71
 +        bool crash_active { false };
 +        ByteString crash_url;
 +        CrashOverlay* crash_overlay { nullptr }; // child of page_view; lazily made on first crash
++
++        // Find in page (issue #7). Per-tab query, Match-case flag and the last match counts, so switching
++        // tabs restores each tab's own find state in the one shared find bar.
++        ByteString find_query;
++        bool find_match_case { false };
++        bool find_open { false };
++        bool find_has_result { false };
++        i64 find_current { 0 };
++        i64 find_total { -1 };
 +    };
 +
 +    void post_to_model(Function<void(WindowModel&)>);
@@ -1563,6 +1694,12 @@ index 0000000000..a15d621f71
 +    void exit_fullscreen(u64 tab_id);
 +    void update_crash_overlay(TabState&);
 +
++    // Find in page (issue #7).
++    void show_find_bar();
++    void hide_find_bar();
++    void find_query_changed();
++    void apply_find_state_to_bar();
++
 +    u64 m_model_id { 0 };
 +    Optional<u64> m_current_tab_id;
 +    HashMap<u64, TabState> m_tabs;
@@ -1576,6 +1713,7 @@ index 0000000000..a15d621f71
 +    BString m_last_location_text; // what set_location_text() last put in the field; anything else is the user's
 +    BCardLayout* m_pages { nullptr };
 +    BView* m_chrome { nullptr };   // tab strip + toolbar; hidden as a unit while a page is fullscreen
++    FindBar* m_find_bar { nullptr }; // find-in-page strip below the toolbar; hidden unless a find is active
 +    bool m_fullscreen { false };
 +    BRect m_restore_frame;                              // window frame saved on enter, restored on exit
 +    window_look m_restore_look { B_DOCUMENT_WINDOW_LOOK }; // decorator saved on enter, restored on exit
@@ -1598,10 +1736,10 @@ index 0000000000..a15d621f71
 +}
 diff --git a/UI/Haiku/CMakeLists.txt b/UI/Haiku/CMakeLists.txt
 new file mode 100644
-index 0000000000..f44302fb5e
+index 00000000000..4cee7d788f2
 --- /dev/null
 +++ b/UI/Haiku/CMakeLists.txt
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,52 @@
 +# Native Haiku (DeBeOS) chrome for Ladybird.
 +#
 +# Threading model, which every file here follows (see Application.h):
@@ -1615,6 +1753,7 @@ index 0000000000..f44302fb5e
 +    BrowserWindow.cpp
 +    CrashOverlay.cpp
 +    Dialogs.cpp
++    FindBar.cpp
 +    GeolocationProviderHaiku.cpp
 +    KeyMapping.cpp
 +    PageView.cpp
@@ -3085,10 +3224,10 @@ index 0000000..c5a21e5
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000000..fab3b9f2ae
+index 00000000000..9e72f25a4d6
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,631 @@
+@@ -0,0 +1,676 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -3096,6 +3235,8 @@ index 0000000000..fab3b9f2ae
 + */
 +
 +#include <AK/StringBuilder.h>
++#include <AK/StringUtils.h>
++#include <AK/Utf16String.h>
 +#include <LibCore/EventLoop.h>
 +#include <LibWebCommon/HTML/FileFilter.h>
 +#include <LibWebCommon/HTML/SelectedFile.h>
@@ -3105,6 +3246,7 @@ index 0000000000..fab3b9f2ae
 +#include <LibWebView/URL.h>
 +#include <LibWebView/Utilities.h>
 +#include <UI/Haiku/Application.h>
++#include <UI/Haiku/FindBar.h>
 +#include <UI/Haiku/Messages.h>
 +#include <UI/Haiku/Tab.h>
 +#include <UI/Haiku/WindowModel.h>
@@ -3252,6 +3394,12 @@ index 0000000000..fab3b9f2ae
 +        discard_pending_dialog_after_crash();
 +    };
 +    m_view->on_crash_overlay_state_change = [this](bool active) { publish_crash_state(active); };
++
++    // Find-in-page match counts (issue #7). The engine reports the active match index and the total after each
++    // query, next or previous; forward both to the window's find bar.
++    m_view->on_find_in_page = [this](size_t current_match_index, Optional<size_t> const& total_match_count) {
++        publish_find_result(current_match_index, total_match_count);
++    };
 +}
 +
 +WebView::Menu& Tab::context_menu_for(ContextMenuKind kind)
@@ -3431,6 +3579,42 @@ index 0000000000..fab3b9f2ae
 +{
 +    BMessage message(kMsgTabLoading);
 +    message.AddBool("loading", m_view->is_loading());
++    send(message);
++}
++
++void Tab::find_in_page(ByteString const& query, bool match_case)
++{
++    VERIFY(Application::is_core_thread());
++    m_view->find_in_page(Utf16String::from_utf8(query.view()),
++        match_case ? AK::CaseSensitivity::CaseSensitive : AK::CaseSensitivity::CaseInsensitive);
++}
++
++void Tab::find_in_page_next()
++{
++    VERIFY(Application::is_core_thread());
++    m_view->find_in_page_next_match();
++}
++
++void Tab::find_in_page_previous()
++{
++    VERIFY(Application::is_core_thread());
++    m_view->find_in_page_previous_match();
++}
++
++void Tab::find_in_page_end()
++{
++    VERIFY(Application::is_core_thread());
++    // This engine revision has no dedicated end-find call; an empty query clears the match highlight
++    // (LibWeb Page::find_in_page: an empty string takes the clear_selection() path).
++    m_view->find_in_page(Utf16String {}, AK::CaseSensitivity::CaseInsensitive);
++}
++
++void Tab::publish_find_result(size_t current_match_index, Optional<size_t> const& total_match_count)
++{
++    BMessage message(kMsgFindResult);
++    message.AddBool("has", total_match_count.has_value());
++    message.AddInt64("current", static_cast<int64>(current_match_index));
++    message.AddInt64("total", total_match_count.has_value() ? static_cast<int64>(total_match_count.value()) : static_cast<int64>(-1));
 +    send(message);
 +}
 +
@@ -3722,10 +3906,10 @@ index 0000000000..fab3b9f2ae
 +}
 diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
 new file mode 100644
-index 0000000000..71fb83ab2c
+index 00000000000..6761f263e90
 --- /dev/null
 +++ b/UI/Haiku/Tab.h
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,126 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -3775,6 +3959,13 @@ index 0000000000..71fb83ab2c
 +    void reload_or_stop();
 +    void request_close();                       // Qt Tab.cpp:1691-1711
 +
++    // Find in page (issue #7). Driven from the window's find bar; match counts arrive via on_find_in_page
++    // and are forwarded to the window as kMsgFindResult.
++    void find_in_page(ByteString const& query, bool match_case);
++    void find_in_page_next();
++    void find_in_page_previous();
++    void find_in_page_end();
++
 +    // Replies from the window's dialogs. Stale ids (a dialog dismissed meanwhile) are ignored.
 +    void alert_closed(u64 dialog_id);
 +    void confirm_closed(u64 dialog_id, bool accepted);
@@ -3815,6 +4006,7 @@ index 0000000000..71fb83ab2c
 +    void publish_url();
 +    void publish_navigation_state();
 +    void publish_loading_state();
++    void publish_find_result(size_t current_match_index, Optional<size_t> const& total_match_count);
 +    void publish_crash_state(bool active);
 +    void discard_pending_dialog_after_crash();
 +    void show_dialog(DialogType, Utf16String const& message, Utf16String const& default_text = {});
@@ -5252,5 +5444,225 @@ index 0000000000..f75875c77a
 +};
 +
 +void install_haiku_geolocation_provider();
++
++}
+diff --git a/UI/Haiku/FindBar.h b/UI/Haiku/FindBar.h
+new file mode 100644
+index 00000000000..d15579f7de2
+--- /dev/null
++++ b/UI/Haiku/FindBar.h
+@@ -0,0 +1,58 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/ByteString.h>
++#include <AK/Types.h>
++
++#include <UI/Haiku/Messages.h>
++
++#include <View.h>
++
++class BButton;
++class BCheckBox;
++class BStringView;
++class BTextControl;
++
++namespace Ladybird {
++
++// Private find-bar message codes. Track namespace byte 'I' (issue #7, "find in page").
++enum : uint32 {
++    kMsgFindQueryChanged = four_cc('l', 'b', 'I', 'q'), // text field edited or Match case toggled
++    kMsgFindClose = four_cc('l', 'b', 'I', 'x'),        // close button or Escape
++    kMsgFindResult = four_cc('l', 'b', 'I', 'r'),       // Core -> window: "has" bool, "current"/"total" int64
++};
++
++// The find-in-page bar: a horizontal strip the BrowserWindow shows beneath its toolbar (window thread only). It
++// holds no engine state; every edit posts a message to the window, which drives the current tab's WebViewBridge on
++// the Core thread, and the window pushes match counts back in through update_result().
++// Mirrors UI/Qt/FindInPageWidget: query field, "n of m" count, previous/next, Match case, close; Escape closes.
++class FindBar final : public BView {
++public:
++    FindBar();
++    virtual ~FindBar() override = default;
++
++    virtual void AttachedToWindow() override;
++
++    ByteString query() const;
++    bool match_case() const;
++
++    void set_query(ByteString const&);
++    void set_match_case(bool);
++    void focus_field();                                       // focus the text field and select its contents
++    void update_result(bool has_count, i64 current_index, i64 total); // from on_find_in_page via the window
++
++private:
++    BTextControl* m_text { nullptr };
++    BStringView* m_result { nullptr };
++    BButton* m_previous { nullptr };
++    BButton* m_next { nullptr };
++    BCheckBox* m_match_case { nullptr };
++    BButton* m_close { nullptr };
++};
++
++}
+diff --git a/UI/Haiku/FindBar.cpp b/UI/Haiku/FindBar.cpp
+new file mode 100644
+index 00000000000..45eaabef314
+--- /dev/null
++++ b/UI/Haiku/FindBar.cpp
+@@ -0,0 +1,150 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/FindBar.h>
++
++#include <Button.h>
++#include <CheckBox.h>
++#include <LayoutBuilder.h>
++#include <Looper.h>
++#include <MessageFilter.h>
++#include <String.h>
++#include <StringView.h>
++#include <TextControl.h>
++#include <TextView.h>
++
++namespace Ladybird {
++
++namespace {
++
++// Enter runs the next match, Shift+Enter the previous, Escape closes the bar. BTextControl has no usable Enter
++// handling (see BrowserWindow's LocationKeyFilter), so a filter on the text view posts to the window instead.
++class FindKeyFilter final : public BMessageFilter {
++public:
++    explicit FindKeyFilter(BLooper* window)
++        : BMessageFilter(B_ANY_DELIVERY, B_ANY_SOURCE, B_KEY_DOWN)
++        , m_window(window)
++    {
++    }
++
++    virtual filter_result Filter(BMessage* message, BHandler**) override
++    {
++        char const* bytes = nullptr;
++        if (message->FindString("bytes", &bytes) != B_OK || !bytes || bytes[0] == '\0' || bytes[1] != '\0')
++            return B_DISPATCH_MESSAGE;
++        if (bytes[0] == B_ESCAPE) {
++            m_window->PostMessage(kMsgFindClose);
++            return B_SKIP_MESSAGE;
++        }
++        if (bytes[0] == B_ENTER) {
++            int32 modifiers = 0;
++            message->FindInt32("modifiers", &modifiers);
++            m_window->PostMessage((modifiers & B_SHIFT_KEY) ? kMsgCmdFindPrevious : kMsgCmdFindNext);
++            return B_SKIP_MESSAGE;
++        }
++        return B_DISPATCH_MESSAGE;
++    }
++
++private:
++    BLooper* m_window { nullptr };
++};
++
++}
++
++FindBar::FindBar()
++    : BView("find bar", B_WILL_DRAW | B_FRAME_EVENTS)
++{
++    m_text = new BTextControl("find text", nullptr, "", nullptr);
++    m_text->SetModificationMessage(new BMessage(kMsgFindQueryChanged));
++
++    m_result = new BStringView("find result", "");
++
++    // Text labels rather than glyphs, like the toolbar: the default UI font carries no chevron glyphs.
++    m_previous = new BButton("find previous", "Previous", new BMessage(kMsgCmdFindPrevious));
++    m_next = new BButton("find next", "Next", new BMessage(kMsgCmdFindNext));
++    m_match_case = new BCheckBox("match case", "Match case", new BMessage(kMsgFindQueryChanged));
++    m_close = new BButton("find close", "Close", new BMessage(kMsgFindClose));
++
++    // Keep key focus on the text field; the controls are reachable by mouse, never by Tab, so typing keeps
++    // searching (same rule the toolbar buttons follow).
++    for (auto* button : { m_previous, m_next, m_close })
++        button->SetFlags(button->Flags() & ~B_NAVIGABLE);
++    m_match_case->SetFlags(m_match_case->Flags() & ~B_NAVIGABLE);
++    for (auto* button : { m_previous, m_next, m_close })
++        button->SetExplicitMaxSize(BSize(button->PreferredSize().width, B_SIZE_UNSET));
++
++    BLayoutBuilder::Group<>(this, B_HORIZONTAL, B_USE_SMALL_SPACING)
++        .SetInsets(B_USE_SMALL_SPACING, B_USE_SMALL_SPACING, B_USE_SMALL_SPACING, B_USE_SMALL_SPACING)
++        .Add(m_text, 10.0f)
++        .Add(m_result)
++        .Add(m_previous)
++        .Add(m_next)
++        .Add(m_match_case)
++        .Add(m_close);
++}
++
++void FindBar::AttachedToWindow()
++{
++    BView::AttachedToWindow();
++    // Every control and the Enter/Escape filter report to the window (BrowserWindow::MessageReceived).
++    m_text->SetTarget(Window());
++    m_previous->SetTarget(Window());
++    m_next->SetTarget(Window());
++    m_match_case->SetTarget(Window());
++    m_close->SetTarget(Window());
++    m_text->TextView()->AddFilter(new FindKeyFilter(Window()));
++}
++
++ByteString FindBar::query() const
++{
++    return ByteString { m_text->Text() };
++}
++
++bool FindBar::match_case() const
++{
++    return m_match_case->Value() == B_CONTROL_ON;
++}
++
++void FindBar::set_query(ByteString const& query)
++{
++    if (query != m_text->Text())
++        m_text->SetText(query.characters());
++}
++
++void FindBar::set_match_case(bool on)
++{
++    m_match_case->SetValue(on ? B_CONTROL_ON : B_CONTROL_OFF);
++}
++
++void FindBar::focus_field()
++{
++    m_text->MakeFocus(true);
++    m_text->TextView()->SelectAll();
++}
++
++void FindBar::update_result(bool has_count, i64 current_index, i64 total)
++{
++    if (!has_count) {
++        // No query, or a search still in flight: no count, both directions available.
++        m_result->SetText("");
++        m_previous->SetEnabled(true);
++        m_next->SetEnabled(true);
++        return;
++    }
++    if (total <= 0) {
++        m_result->SetText("No matches");
++        m_previous->SetEnabled(false);
++        m_next->SetEnabled(false);
++        return;
++    }
++    BString text;
++    text.SetToFormat("%lld of %lld", static_cast<long long>(current_index + 1), static_cast<long long>(total));
++    m_result->SetText(text.String());
++    m_previous->SetEnabled(true);
++    m_next->SetEnabled(true);
++}
 +
 +}
