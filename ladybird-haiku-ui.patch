@@ -730,10 +730,10 @@ index 0000000..ffc942c
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..6008a2b287
+index 00000000000..a8d962b8608
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,748 @@
+@@ -0,0 +1,881 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -766,6 +766,7 @@ index 0000000000..6008a2b287
 +#include <Menu.h>
 +#include <MenuItem.h>
 +#include <MessageFilter.h>
++#include <MessageRunner.h>
 +#include <PopUpMenu.h>
 +#include <Screen.h>
 +#include <String.h>
@@ -812,6 +813,96 @@ index 0000000000..6008a2b287
 +    BTextView* m_text_view { nullptr };
 +};
 +
++// The Back and Forward toolbar buttons. A plain primary click navigates exactly as a BButton would (its own
++// BMessage -- kMsgBack/kMsgForward -- reaches the window). A right-click, or a primary press held past the
++// long-press delay, instead asks the window to drop a BPopUpMenu of that direction's session history
++// (kMsgNavMenuRequest). The button keeps no engine state: the window round-trips the request to the Core thread
++// and places the returned menu. MouseDown/Up are handled here rather than letting BButton track, so a long-press
++// can pre-empt the click without a second navigation firing.
++class NavButton final : public BButton {
++public:
++    NavButton(char const* name, char const* label, BMessage* click_message, int direction)
++        : BButton(name, label, click_message)
++        , m_direction(direction)
++    {
++    }
++
++    virtual ~NavButton() override { delete m_longpress; }
++
++    virtual void MouseDown(BPoint where) override
++    {
++        int32 buttons = 0;
++        if (auto* current = Window() != nullptr ? Window()->CurrentMessage() : nullptr)
++            current->FindInt32("buttons", &buttons);
++
++        if ((buttons & B_SECONDARY_MOUSE_BUTTON) != 0) {
++            request_menu(); // right-click opens the menu and never navigates
++            return;
++        }
++
++        if (!IsEnabled())
++            return;
++
++        m_pressed = true;
++        m_menu_shown = false;
++        SetValue(B_CONTROL_ON);
++        SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
++
++        delete m_longpress;
++        BMessage fire(kMsgNavLongPress);
++        m_longpress = new BMessageRunner(BMessenger(this), &fire, kLongPressDelay, 1);
++    }
++
++    virtual void MouseUp(BPoint where) override
++    {
++        delete m_longpress;
++        m_longpress = nullptr;
++        if (!m_pressed)
++            return;
++        m_pressed = false;
++        SetValue(B_CONTROL_OFF);
++        if (m_menu_shown)
++            return; // the long-press already opened the menu; do not also navigate
++        if (Bounds().Contains(where))
++            Invoke(); // short click inside the button: navigate, as a plain BButton would
++    }
++
++    virtual void MessageReceived(BMessage* message) override
++    {
++        if (message->what == kMsgNavLongPress) {
++            delete m_longpress;
++            m_longpress = nullptr;
++            if (m_pressed && !m_menu_shown) {
++                m_menu_shown = true;
++                SetValue(B_CONTROL_OFF);
++                request_menu();
++            }
++            return;
++        }
++        BButton::MessageReceived(message);
++    }
++
++private:
++    static constexpr bigtime_t kLongPressDelay = 450000; // 0.45 s
++
++    void request_menu()
++    {
++        if (Window() == nullptr)
++            return;
++        BMessage request(kMsgNavMenuRequest);
++        request.AddInt32("direction", m_direction);
++        BPoint screen = ConvertToScreen(BPoint(0, Bounds().Height() + 2));
++        request.AddFloat("x", screen.x);
++        request.AddFloat("y", screen.y);
++        Window()->PostMessage(&request);
++    }
++
++    int m_direction { -1 };
++    bool m_pressed { false };
++    bool m_menu_shown { false };
++    BMessageRunner* m_longpress { nullptr };
++};
++
 +}
 +
 +BrowserWindow::BrowserWindow(BRect frame, u64 model_id)
@@ -821,8 +912,8 @@ index 0000000000..6008a2b287
 +    m_tab_strip = new TabStrip();
 +    // Text labels, not icons: a generic, font-only toolbar that renders on any DeBeOS image. Words rather than
 +    // U+25C0/U+25B6, which Noto Sans (the default UI font) does not contain.
-+    m_back_button = new BButton("back", "Back", new BMessage(kMsgBack));
-+    m_forward_button = new BButton("forward", "Forward", new BMessage(kMsgForward));
++    m_back_button = new NavButton("back", "Back", new BMessage(kMsgBack), -1);
++    m_forward_button = new NavButton("forward", "Forward", new BMessage(kMsgForward), +1);
 +    m_reload_button = new BButton("reload", "Reload", new BMessage(kMsgReloadOrStop));
 +    m_new_tab_button = new BButton("new tab", "+", new BMessage(kMsgNewTab));
 +    // Keyboard navigation cycles between the page and the location field only, as in every mainstream browser:
@@ -1104,6 +1195,35 @@ index 0000000000..6008a2b287
 +            auto index = chosen_message->GetInt32("index", -1);
 +            if (index >= 0)
 +                post_to_tab(tab_id, [kind, index](Tab& tab) { tab.activate_context_menu_action(kind, index); });
++        }
++    }
++    delete popup;
++}
++
++// Drop a BPopUpMenu of the session history a NavButton asked for. The Core thread built the item list
++// (Tab::request_history_menu) and the direction/point travel with it; a chosen item traverses that tab to the
++// item's step. An empty list (nothing in that direction) shows nothing.
++void BrowserWindow::show_history_menu(BMessage const& message)
++{
++    auto* popup = new BPopUpMenu("history", false, false);
++    BMessage item;
++    for (int32 i = 0; message.FindMessage("item", i, &item) == B_OK; ++i) {
++        auto const* label = item.GetString("label", "");
++        auto* item_message = new BMessage(kMsgHistoryMenuPick);
++        item_message->AddInt32("step", item.GetInt32("step", 0));
++        popup->AddItem(new BMenuItem(label, item_message));
++    }
++    if (popup->CountItems() == 0) {
++        delete popup;
++        return;
++    }
++
++    BPoint where(message.GetFloat("x", 0), message.GetFloat("y", 0));
++    BMenuItem* chosen = popup->Go(where, false, true, false);
++    if (chosen != nullptr) {
++        if (auto const* chosen_message = chosen->Message(); chosen_message != nullptr) {
++            auto step = chosen_message->GetInt32("step", 0);
++            post_to_current_tab([step](Tab& tab) { tab.traverse_history_to_step(step); });
 +        }
 +    }
 +    delete popup;
@@ -1417,6 +1537,19 @@ index 0000000000..6008a2b287
 +    case kMsgForward:
 +        post_to_current_tab([](Tab& tab) { tab.go_forward(); });
 +        return;
++    case kMsgCmdShowHistory:
++        post_to_model([](WindowModel& model) { model.show_history(); });
++        return;
++    case kMsgNavMenuRequest: {
++        auto direction = message->GetInt32("direction", -1);
++        auto x = message->GetFloat("x", 0);
++        auto y = message->GetFloat("y", 0);
++        post_to_current_tab([direction, x, y](Tab& tab) { tab.request_history_menu(direction, x, y); });
++        return;
++    }
++    case kMsgHistoryMenu:
++        show_history_menu(*message);
++        return;
 +    case kMsgReloadOrStop:
 +        post_to_current_tab([](Tab& tab) { tab.reload_or_stop(); });
 +        return;
@@ -1484,10 +1617,10 @@ index 0000000000..6008a2b287
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000000..a15d621f71
+index 00000000000..6d05d3f22db
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,109 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1559,6 +1692,7 @@ index 0000000000..a15d621f71
 +    void show_select_dropdown(u64 tab_id, BMessage const& request);
 +    void show_context_menu(BMessage const&);
 +    void populate_context_menu(BMenu*, BMessage const& level);
++    void show_history_menu(BMessage const&);
 +    void enter_fullscreen(u64 tab_id);
 +    void exit_fullscreen(u64 tab_id);
 +    void update_crash_overlay(TabState&);
@@ -2380,10 +2514,10 @@ index 0000000..0da057d
 
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 0000000000..cea53ef4a1
+index 00000000000..f8935b52d17
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,118 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2493,6 +2627,12 @@ index 0000000000..cea53ef4a1
 +    kMsgCmdNewPrivateWindow = four_cc('l', 'b', 'm', 'I'),
 +    kMsgCmdSiteInfo = four_cc('l', 'b', 'm', 'i'),
 +    kMsgCmdAbout = four_cc('l', 'b', 'm', 'A'),
++
++    // History track (issue #7): back/forward session-history menus. Private codes, namespace byte 'H'.
++    kMsgNavMenuRequest = four_cc('l', 'b', 'H', 'r'), // NavButton -> window: "direction" int32 (-1 back, +1 fwd), "x"/"y" float (screen)
++    kMsgNavLongPress = four_cc('l', 'b', 'H', 'L'),   // NavButton-internal: long-press timer fired
++    kMsgHistoryMenu = four_cc('l', 'b', 'H', 'm'),    // Tab -> window: "direction" int32, "x"/"y" float, repeated "item" {"step" int32, "label" string}
++    kMsgHistoryMenuPick = four_cc('l', 'b', 'H', 'p'), // BPopUpMenu item message: "step" int32
 +};
 +
 +}
@@ -3085,10 +3225,10 @@ index 0000000..c5a21e5
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000000..fab3b9f2ae
+index 00000000000..d89c40b97d8
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,631 @@
+@@ -0,0 +1,660 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -3177,6 +3317,11 @@ index 0000000000..fab3b9f2ae
 +
 +    m_view->navigate_back_action().add_observer(make<NavigationActionObserver>([this] { publish_navigation_state(); }));
 +    m_view->navigate_forward_action().add_observer(make<NavigationActionObserver>([this] { publish_navigation_state(); }));
++
++    // A history traversal (back/forward button, shortcut, or the session-history menu) lands on a step that may be
++    // several entries away; refresh the whole chrome state when it completes (Qt Tab.cpp:826). The title/url
++    // callbacks above cover same-document cases; this covers the rest and keeps the toolbar in step.
++    m_view->on_browser_history_traversal_complete = [this] { publish_chrome_state(); };
 +
 +    // JavaScript dialogs. WebContentPage records a pending dialog before calling these hooks
 +    // (WebContentPage.cpp:2256-2265), so leaving them unset would hang the page on alert().
@@ -3359,6 +3504,30 @@ index 0000000000..fab3b9f2ae
 +{
 +    i32 counter = 0;
 +    activate_menu_level(context_menu_for(kind), index, counter);
++}
++
++void Tab::request_history_menu(i32 direction, float x, float y)
++{
++    BMessage message(kMsgHistoryMenu);
++    message.AddInt32("direction", direction);
++    message.AddFloat("x", x);
++    message.AddFloat("y", y);
++    // -1/+1 only (ViewImplementation.cpp VERIFYs it); clamp defensively so a stray value cannot abort.
++    auto const items = m_view->session_history_traversal_menu_items(direction < 0 ? -1 : 1);
++    for (auto const& item : items) {
++        BMessage entry;
++        entry.AddInt32("step", item.step);
++        // Title falls back to the URL inside the engine; keep whichever it gave, labelled for the menu.
++        auto label = item.title.is_empty() ? item.url : item.title;
++        entry.AddString("label", ByteString { label }.characters());
++        message.AddMessage("item", &entry);
++    }
++    send(message);
++}
++
++void Tab::traverse_history_to_step(i32 step)
++{
++    m_view->traverse_the_history_to_step(step);
 +}
 +
 +static ByteString clean_tab_label(ByteString const& raw)
@@ -3722,10 +3891,10 @@ index 0000000000..fab3b9f2ae
 +}
 diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
 new file mode 100644
-index 0000000000..71fb83ab2c
+index 00000000000..67922832b43
 --- /dev/null
 +++ b/UI/Haiku/Tab.h
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,125 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -3794,6 +3963,13 @@ index 0000000000..71fb83ab2c
 +
 +    // Activate the index-th action (pre-order) of one of the engine's context menus, from a BPopUpMenu selection.
 +    void activate_context_menu_action(ContextMenuKind, i32 index);
++
++    // Back/forward long-press (or right-click) menus. direction is -1 (back) or +1 (forward); x/y is the screen
++    // point the window should drop the menu at, carried round-trip so the reply can place it. Builds the menu from
++    // this tab's session history (ViewImplementation::session_history_traversal_menu_items) and sends it to the
++    // window as kMsgHistoryMenu. traverse_history_to_step() answers a chosen item.
++    void request_history_menu(i32 direction, float x, float y);
++    void traverse_history_to_step(i32 step);
 +
 +private:
 +    enum class DialogType : u8 {
@@ -4472,10 +4648,10 @@ index 0000000..ee9067c
 +}
 diff --git a/UI/Haiku/WindowModel.cpp b/UI/Haiku/WindowModel.cpp
 new file mode 100644
-index 0000000..df03588
+index 00000000000..71d7fe9c29f
 --- /dev/null
 +++ b/UI/Haiku/WindowModel.cpp
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,251 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -4484,6 +4660,7 @@ index 0000000..df03588
 +
 +#include <AK/OwnPtr.h>
 +#include <LibCore/EventLoop.h>
++#include <LibURL/URL.h>
 +#include <LibWebView/BrowsingSession.h>
 +#include <LibWebView/SessionStore.h>
 +#include <UI/Haiku/Application.h>
@@ -4613,6 +4790,13 @@ index 0000000..df03588
 +    return tab;
 +}
 +
++void WindowModel::show_history()
++{
++    VERIFY(Application::is_core_thread());
++    if (!activate_tab_with_url(URL::about_history()))
++        new_tab_from_url(URL::about_history(), Web::HTML::ActivateTab::Yes);
++}
++
 +void WindowModel::activate_tab(u64 tab_id)
 +{
 +    auto* tab = this->tab(tab_id);
@@ -4721,10 +4905,10 @@ index 0000000..df03588
 +}
 diff --git a/UI/Haiku/WindowModel.h b/UI/Haiku/WindowModel.h
 new file mode 100644
-index 0000000..ffb8521
+index 00000000000..54f684693a2
 --- /dev/null
 +++ b/UI/Haiku/WindowModel.h
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,83 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -4770,6 +4954,11 @@ index 0000000..ffb8521
 +
 +    Tab& create_new_tab(Web::HTML::ActivateTab, Optional<WebView::CanonicalTraversable&> = {});
 +    Tab& new_tab_from_url(URL::URL const&, Web::HTML::ActivateTab);
++
++    // Open the browsing-history page (about:history, the LibWebView HistoryUI WebUI). Reuses an open
++    // about:history tab if one exists, otherwise opens a new one -- as WebView::Application does for the
++    // same command (Application.cpp:2592-2593). [C] only.
++    void show_history();
 +
 +    // Removes the tab now; its view is destroyed on the next loop turn, after `close` (if any) has run
 +    // (Qt: remove_tab + deleteLater + deferred_invoke(request_close), BrowserWindow.cpp:774-797, Tab.cpp:1696-1700).
