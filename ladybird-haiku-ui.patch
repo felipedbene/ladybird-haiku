@@ -730,10 +730,10 @@ index 0000000..ffc942c
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..6008a2b287
+index 00000000000..05f00630469
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,748 @@
+@@ -0,0 +1,890 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -744,6 +744,9 @@ index 0000000000..6008a2b287
 +#include <LibWebCommon/Page/ViewportIsFullscreen.h>
 +#include <UI/Haiku/Application.h>
 +#include <UI/Haiku/BrowserWindow.h>
++#include <UI/Haiku/Bookmarks.h>
++#include <UI/Haiku/BookmarksBar.h>
++#include <UI/Haiku/BookmarksWindow.h>
 +#include <UI/Haiku/CrashOverlay.h>
 +#include <UI/Haiku/Dialogs.h>
 +#include <UI/Haiku/Messages.h>
@@ -841,6 +844,8 @@ index 0000000000..6008a2b287
 +    m_location->SetMessage(nullptr);
 +    m_location->TextView()->AddFilter(new LocationKeyFilter(this, m_location->TextView()));
 +
++    m_bookmarks_bar = new BookmarksBar();
++
 +    m_pages = new BCardLayout();
 +    auto* pages_view = new BView("pages", 0, m_pages);
 +
@@ -856,7 +861,8 @@ index 0000000000..6008a2b287
 +            .Add(m_reload_button)
 +            .Add(m_location, 10.0f)
 +            .Add(m_new_tab_button)
-+        .End();
++        .End()
++        .Add(m_bookmarks_bar);
 +
 +    BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
 +        .Add(m_chrome)
@@ -895,6 +901,9 @@ index 0000000000..6008a2b287
 +    AddShortcut('J', B_COMMAND_KEY | B_OPTION_KEY, new BMessage(kMsgCmdShowConsole));
 +    AddShortcut('T', B_COMMAND_KEY | B_SHIFT_KEY, new BMessage(kMsgCmdReopenClosedTab));
 +    AddShortcut('N', B_COMMAND_KEY | B_SHIFT_KEY, new BMessage(kMsgCmdNewPrivateWindow));
++
++    m_bookmarks_bar->Hide();
++    request_bookmarks();
 +}
 +
 +BrowserWindow::~BrowserWindow()
@@ -1458,6 +1467,73 @@ index 0000000000..6008a2b287
 +        post_to_current_tab([input = input.release_value()](Tab& tab) { tab.navigate_from_user_input(input); });
 +        return;
 +    }
++    case kMsgCmdAddBookmark:
++        add_bookmark_for_current_tab();
++        return;
++    case kMsgCmdToggleBookmarksBar:
++        toggle_bookmarks_bar();
++        return;
++    case kMsgCmdShowBookmarks:
++        show_bookmarks_manager();
++        return;
++    case kMsgBookmarksChanged:
++        apply_bookmarks(*message);
++        return;
++    case kMsgBookmarkBarClicked:
++    case kMsgBookmarkOpen: {
++        auto const* url = message->GetString("url", "");
++        auto input = String::from_utf8(StringView { url, strlen(url) });
++        if (!input.is_error() && !input.value().is_empty()) {
++            if (m_current_tab_id.has_value()) {
++                if (auto it = m_tabs.find(*m_current_tab_id); it != m_tabs.end())
++                    it->value.page_view->MakeFocus(true);
++            }
++            post_to_current_tab([input = input.release_value()](Tab& tab) { tab.navigate_from_user_input(input); });
++        }
++        if (message->what == kMsgBookmarkOpen)
++            Activate(true);
++        return;
++    }
++    case kMsgBookmarkAddConfirmed: {
++        BString url(message->GetString("url", ""));
++        BString title(message->GetString("title", ""));
++        BMessenger self(this);
++        Application::post_to_core([self, url, title]() {
++            bookmark_add(url, title);
++            BMessage changed(kMsgBookmarksChanged);
++            serialize_bookmarks_into(changed);
++            self.SendMessage(&changed);
++        });
++        return;
++    }
++    case kMsgBookmarkEditConfirmed: {
++        BString id(message->GetString("id", ""));
++        BString url(message->GetString("url", ""));
++        BString title(message->GetString("title", ""));
++        BMessenger self(this);
++        Application::post_to_core([self, id, url, title]() {
++            bookmark_edit(id, url, title);
++            BMessage changed(kMsgBookmarksChanged);
++            serialize_bookmarks_into(changed);
++            self.SendMessage(&changed);
++        });
++        return;
++    }
++    case kMsgBookmarkRemove: {
++        BString id(message->GetString("id", ""));
++        BMessenger self(this);
++        Application::post_to_core([self, id]() {
++            bookmark_remove(id);
++            BMessage changed(kMsgBookmarksChanged);
++            serialize_bookmarks_into(changed);
++            self.SendMessage(&changed);
++        });
++        return;
++    }
++    case kMsgBookmarkManagerClosed:
++        m_bookmarks_manager_open = false;
++        m_bookmarks_manager = BMessenger();
++        return;
 +    default:
 +        BWindow::MessageReceived(message);
 +    }
@@ -1481,13 +1557,901 @@ index 0000000000..6008a2b287
 +    Application::post_to_core([model_id = m_model_id] { Application::the().set_active_window(model_id); });
 +}
 +
++void BrowserWindow::request_bookmarks()
++{
++    BMessenger self(this);
++    Application::post_to_core([self]() {
++        BMessage changed(kMsgBookmarksChanged);
++        serialize_bookmarks_into(changed);
++        self.SendMessage(&changed);
++    });
++}
++
++void BrowserWindow::apply_bookmarks(BMessage const& message)
++{
++    parse_bookmark_entries(message, m_bookmarks);
++    m_bookmarks_bar_visible = message.GetBool("bar_visible", m_bookmarks_bar_visible);
++    if (m_bookmarks_bar != nullptr) {
++        m_bookmarks_bar->set_entries(m_bookmarks);
++        if (m_bookmarks_bar_visible && m_bookmarks_bar->IsHidden())
++            m_bookmarks_bar->Show();
++        else if (!m_bookmarks_bar_visible && !m_bookmarks_bar->IsHidden())
++            m_bookmarks_bar->Hide();
++    }
++    if (m_bookmarks_manager_open && m_bookmarks_manager.IsValid()) {
++        BMessage refresh(kMsgBookmarkManagerRefresh);
++        serialize_entries_into(refresh, m_bookmarks);
++        m_bookmarks_manager.SendMessage(&refresh);
++    }
++}
++
++void BrowserWindow::add_bookmark_for_current_tab()
++{
++    if (!m_current_tab_id.has_value())
++        return;
++    auto it = m_tabs.find(*m_current_tab_id);
++    if (it == m_tabs.end())
++        return;
++    show_bookmark_edit_dialog(BMessenger(this), kMsgBookmarkAddConfirmed, BString(),
++        BString(it->value.title.characters()), BString(it->value.url.characters()), "Add Bookmark");
++}
++
++void BrowserWindow::toggle_bookmarks_bar()
++{
++    m_bookmarks_bar_visible = !m_bookmarks_bar_visible;
++    if (m_bookmarks_bar != nullptr) {
++        if (m_bookmarks_bar_visible && m_bookmarks_bar->IsHidden())
++            m_bookmarks_bar->Show();
++        else if (!m_bookmarks_bar_visible && !m_bookmarks_bar->IsHidden())
++            m_bookmarks_bar->Hide();
++    }
++    bool visible = m_bookmarks_bar_visible;
++    Application::post_to_core([visible]() { set_bookmarks_bar_visible(visible); });
++}
++
++void BrowserWindow::show_bookmarks_manager()
++{
++    if (m_bookmarks_manager_open && m_bookmarks_manager.IsValid()) {
++        BMessage refresh(kMsgBookmarkManagerRefresh);
++        serialize_entries_into(refresh, m_bookmarks);
++        m_bookmarks_manager.SendMessage(&refresh);
++        return;
++    }
++    auto* window = new BookmarksWindow(BMessenger(this), m_bookmarks);
++    m_bookmarks_manager = BMessenger(window);
++    m_bookmarks_manager_open = true;
++    window->Show();
++}
++
++}
+diff --git a/UI/Haiku/Bookmarks.h b/UI/Haiku/Bookmarks.h
+new file mode 100644
+index 00000000000..af3a5a7ed53
+--- /dev/null
++++ b/UI/Haiku/Bookmarks.h
+@@ -0,0 +1,63 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/Vector.h>
++#include <UI/Haiku/Messages.h>
++
++#include <String.h>
++
++class BMessage;
++
++namespace Ladybird {
++
++// Private BMessage codes for the bookmarks feature. Third four_cc char is this track's namespace byte 'O'; no
++// other byte is used. See UI/Haiku/Messages.h for the shared kMsgCmd* codes this feature handles.
++enum : uint32 {
++    // Core -> BrowserWindow: the whole bookmark tree (flat arrays "id"/"title"/"url"/"is_folder"/"depth", one
++    // entry per index, pre-order) plus "bar_visible" bool (the persisted Show-Bookmarks-Bar setting).
++    kMsgBookmarksChanged = four_cc('l', 'b', 'O', 'c'),
++    // A bookmarks-bar button -> BrowserWindow: navigate the current tab. "url" string.
++    kMsgBookmarkBarClicked = four_cc('l', 'b', 'O', 'k'),
++    // The bar's overflow button -> the bar itself: open the overflow pop-up.
++    kMsgBookmarkBarOverflow = four_cc('l', 'b', 'O', 'v'),
++    // Add dialog (Cmd+D) -> BrowserWindow: create a bookmark. "url" string, "title" string.
++    kMsgBookmarkAddConfirmed = four_cc('l', 'b', 'O', 'a'),
++    // Edit dialog (rename from the manager) -> BrowserWindow: update a bookmark. "id"/"url"/"title" strings.
++    kMsgBookmarkEditConfirmed = four_cc('l', 'b', 'O', 'e'),
++    // Manager -> BrowserWindow: open a bookmark in the current tab. "url" string.
++    kMsgBookmarkOpen = four_cc('l', 'b', 'O', 'o'),
++    // Manager -> BrowserWindow: delete an item. "id" string.
++    kMsgBookmarkRemove = four_cc('l', 'b', 'O', 'd'),
++    // Manager -> BrowserWindow: the manage window closed; clear the kept messenger.
++    kMsgBookmarkManagerClosed = four_cc('l', 'b', 'O', 'w'),
++    // BrowserWindow -> manager: refreshed tree, same flat-array layout as kMsgBookmarksChanged.
++    kMsgBookmarkManagerRefresh = four_cc('l', 'b', 'O', 'f'),
++};
++
++// One row of the serialized bookmark tree, as the window side sees it. Pre-order; `depth` 0 is a root item.
++struct BookmarkEntry {
++    BString id;
++    BString title;
++    BString url; // empty for a folder
++    bool is_folder { false };
++    int32 depth { 0 };
++};
++
++// Window-side [W] (de)serialization of the flat-array wire form used by kMsgBookmarksChanged / *Refresh.
++void parse_bookmark_entries(BMessage const& message, AK::Vector<BookmarkEntry>& out);
++void serialize_entries_into(BMessage& message, AK::Vector<BookmarkEntry> const& entries);
++
++// Core-thread [C] bridge over LibWebView's BookmarkStore (the single Bookmarks.json store). Each must run on the
++// Core thread, i.e. inside an Application::post_to_core() closure.
++void serialize_bookmarks_into(BMessage& message); // fills the flat arrays + "bar_visible" from the live store
++void bookmark_add(BString url, BString title);
++void bookmark_edit(BString id, BString url, BString title);
++void bookmark_remove(BString id);
++void set_bookmarks_bar_visible(bool);
++
++}
+diff --git a/UI/Haiku/Bookmarks.cpp b/UI/Haiku/Bookmarks.cpp
+new file mode 100644
+index 00000000000..12462d95422
+--- /dev/null
++++ b/UI/Haiku/Bookmarks.cpp
+@@ -0,0 +1,147 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/Bookmarks.h>
++
++#include <AK/Optional.h>
++#include <AK/Span.h>
++#include <AK/String.h>
++#include <AK/StringView.h>
++#include <LibURL/Parser.h>
++#include <LibURL/URL.h>
++#include <LibWebView/Application.h>
++#include <LibWebView/BookmarkStore.h>
++#include <LibWebView/Settings.h>
++
++#include <Message.h>
++#include <String.h>
++
++namespace Ladybird {
++
++// ---- Window side [W]: the flat-array wire form shared by the bar and the manager. ----
++
++void parse_bookmark_entries(BMessage const& message, AK::Vector<BookmarkEntry>& out)
++{
++    out.clear();
++
++    type_code type = B_STRING_TYPE;
++    int32 count = 0;
++    if (message.GetInfo("id", &type, &count) != B_OK)
++        return;
++
++    for (int32 i = 0; i < count; ++i) {
++        BookmarkEntry entry;
++        char const* value = nullptr;
++        if (message.FindString("id", i, &value) == B_OK)
++            entry.id = value;
++        if (message.FindString("title", i, &value) == B_OK)
++            entry.title = value;
++        if (message.FindString("url", i, &value) == B_OK)
++            entry.url = value;
++        bool is_folder = false;
++        message.FindBool("is_folder", i, &is_folder);
++        entry.is_folder = is_folder;
++        int32 depth = 0;
++        message.FindInt32("depth", i, &depth);
++        entry.depth = depth;
++        out.append(entry);
++    }
++}
++
++void serialize_entries_into(BMessage& message, AK::Vector<BookmarkEntry> const& entries)
++{
++    for (auto const& entry : entries) {
++        message.AddString("id", entry.id);
++        message.AddString("title", entry.title);
++        message.AddString("url", entry.url);
++        message.AddBool("is_folder", entry.is_folder);
++        message.AddInt32("depth", entry.depth);
++    }
++}
++
++// ---- Core side [C]: over LibWebView's single BookmarkStore. ----
++
++namespace {
++
++BString to_bstring(StringView view)
++{
++    return BString(view.characters_without_null_termination(), static_cast<int32>(view.length()));
++}
++
++StringView to_stringview(BString const& string)
++{
++    return StringView { string.String(), static_cast<size_t>(string.Length()) };
++}
++
++Optional<String> optional_title(BString const& title)
++{
++    if (title.Length() == 0)
++        return {};
++    auto utf8 = String::from_utf8(to_stringview(title));
++    if (utf8.is_error())
++        return {};
++    return utf8.release_value();
++}
++
++void serialize_items(BMessage& message, ReadonlySpan<WebView::BookmarkItem> items, int32 depth)
++{
++    for (auto const& item : items) {
++        message.AddString("id", to_bstring(item.id.bytes_as_string_view()));
++
++        if (item.is_bookmark()) {
++            auto const& bookmark = item.bookmark();
++            message.AddString("title", bookmark.title.has_value() ? to_bstring(bookmark.title->bytes_as_string_view()) : BString());
++            message.AddString("url", to_bstring(bookmark.url.serialize().bytes_as_string_view()));
++            message.AddBool("is_folder", false);
++            message.AddInt32("depth", depth);
++        } else {
++            auto const& folder = item.folder();
++            message.AddString("title", folder.title.has_value() ? to_bstring(folder.title->bytes_as_string_view()) : BString());
++            message.AddString("url", BString());
++            message.AddBool("is_folder", true);
++            message.AddInt32("depth", depth);
++            serialize_items(message, folder.children, depth + 1);
++        }
++    }
++}
++
++}
++
++void serialize_bookmarks_into(BMessage& message)
++{
++    serialize_items(message, WebView::Application::bookmark_store().root_items(), 0);
++    message.AddBool("bar_visible", WebView::Application::settings().appearance().show_bookmarks_bar);
++}
++
++void bookmark_add(BString url, BString title)
++{
++    auto parsed = URL::Parser::basic_parse(to_stringview(url));
++    if (!parsed.has_value())
++        return;
++    WebView::Application::bookmark_store().add_bookmark(parsed.release_value(), optional_title(title), {});
++}
++
++void bookmark_edit(BString id, BString url, BString title)
++{
++    auto parsed = URL::Parser::basic_parse(to_stringview(url));
++    if (!parsed.has_value())
++        return;
++    WebView::Application::bookmark_store().edit_bookmark(to_stringview(id), parsed.release_value(), optional_title(title));
++}
++
++void bookmark_remove(BString id)
++{
++    WebView::Application::bookmark_store().remove_item(to_stringview(id));
++}
++
++void set_bookmarks_bar_visible(bool visible)
++{
++    auto appearance = WebView::Application::settings().appearance();
++    appearance.show_bookmarks_bar = visible;
++    WebView::Application::settings().set_appearance(appearance);
++}
++
++}
+diff --git a/UI/Haiku/BookmarksBar.h b/UI/Haiku/BookmarksBar.h
+new file mode 100644
+index 00000000000..f5ecb6082cf
+--- /dev/null
++++ b/UI/Haiku/BookmarksBar.h
+@@ -0,0 +1,59 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/Vector.h>
++#include <UI/Haiku/Bookmarks.h>
++
++#include <Messenger.h>
++#include <String.h>
++#include <View.h>
++
++class BButton;
++
++namespace Ladybird {
++
++// The bookmarks bar: a strip under the toolbar, part of the window's chrome (hidden as a unit in fullscreen).
++// [W] only. One button per root item; a bookmark navigates the current tab, a folder opens a pop-up of its
++// (flattened) bookmarks, and items that do not fit go into an overflow pop-up. It owns no store: the window hands
++// it the current tree with set_entries() and routes a click back to the Core thread as kMsgBookmarkBarClicked.
++class BookmarksBar final : public BView {
++public:
++    BookmarksBar();
++
++    void set_entries(AK::Vector<BookmarkEntry> const&);
++
++    virtual void AttachedToWindow() override;
++    virtual void FrameResized(float width, float height) override;
++    virtual void Draw(BRect updateRect) override;
++    virtual void MessageReceived(BMessage*) override;
++
++private:
++    struct Child {
++        BString url;
++        BString title;
++    };
++    struct TopItem {
++        BString label;
++        bool is_folder { false };
++        BString url;              // bookmark only
++        AK::Vector<Child> children; // folder only, flattened to bookmarks
++    };
++
++    void rebuild();
++    void relayout();
++    void run_menu(AK::Vector<Child> const& items, BButton* anchor);
++
++    BMessenger m_window;             // the BrowserWindow; click target on the Core round-trip
++    AK::Vector<TopItem> m_top;
++    AK::Vector<BButton*> m_buttons;  // parallel to m_top
++    BButton* m_overflow { nullptr };
++    size_t m_first_overflow { 0 };   // index into m_top of the first item in the overflow menu
++    bool m_has_overflow { false };
++};
++
++}
+diff --git a/UI/Haiku/BookmarksBar.cpp b/UI/Haiku/BookmarksBar.cpp
+new file mode 100644
+index 00000000000..5ff27a157ac
+--- /dev/null
++++ b/UI/Haiku/BookmarksBar.cpp
+@@ -0,0 +1,251 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/BookmarksBar.h>
++
++#include <math.h>
++
++#include <Button.h>
++#include <Font.h>
++#include <InterfaceDefs.h>
++#include <MenuItem.h>
++#include <Message.h>
++#include <PopUpMenu.h>
++#include <Window.h>
++
++namespace Ladybird {
++
++namespace {
++
++// Bar-internal codes (namespace byte 'O'): a root button was pressed, routed to the bar so it can tell a
++// bookmark from a folder. "idx" is the index into m_top.
++constexpr uint32 kBarItemPressed = four_cc('l', 'b', 'O', 'I');
++
++constexpr float kItemMaxWidth = 220.0f;
++constexpr float kPad = 4.0f;
++
++BString shorten(BString const& text)
++{
++    // Keep bar labels compact; the full URL is on the button tooltip-free click path anyway.
++    if (text.Length() <= 40)
++        return text;
++    BString out(text);
++    out.Truncate(39);
++    out << B_UTF8_ELLIPSIS;
++    return out;
++}
++
++}
++
++BookmarksBar::BookmarksBar()
++    : BView("bookmarks bar", B_WILL_DRAW | B_FRAME_EVENTS)
++{
++    SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
++    float height = ceilf(be_plain_font->Size()) + 14.0f;
++    SetExplicitMinSize(BSize(B_SIZE_UNSET, height));
++    SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, height));
++}
++
++void BookmarksBar::set_entries(AK::Vector<BookmarkEntry> const& entries)
++{
++    m_top.clear();
++    for (size_t i = 0; i < entries.size(); ++i) {
++        auto const& entry = entries[i];
++        if (entry.depth != 0)
++            continue;
++
++        TopItem item;
++        item.is_folder = entry.is_folder;
++        if (entry.is_folder) {
++            item.label = entry.title.Length() > 0 ? entry.title : BString("(folder)");
++            // Flatten the folder's descendant bookmarks (skip nested folder rows, keep their bookmarks).
++            for (size_t j = i + 1; j < entries.size() && entries[j].depth > 0; ++j) {
++                if (entries[j].is_folder)
++                    continue;
++                Child child;
++                child.url = entries[j].url;
++                child.title = entries[j].title.Length() > 0 ? entries[j].title : entries[j].url;
++                item.children.append(child);
++            }
++        } else {
++            item.url = entry.url;
++            item.label = entry.title.Length() > 0 ? entry.title : entry.url;
++        }
++        m_top.append(item);
++    }
++
++    rebuild();
++}
++
++void BookmarksBar::rebuild()
++{
++    for (auto* button : m_buttons) {
++        button->RemoveSelf();
++        delete button;
++    }
++    m_buttons.clear();
++
++    for (size_t i = 0; i < m_top.size(); ++i) {
++        BString label = shorten(m_top[i].label);
++        if (m_top[i].is_folder)
++            label << " " << B_UTF8_DOWN_ARROW;
++        auto* message = new BMessage(kBarItemPressed);
++        message->AddInt32("idx", static_cast<int32>(i));
++        auto* button = new BButton("bookmark", label.String(), message);
++        button->SetFlags(button->Flags() & ~B_NAVIGABLE);
++        AddChild(button);
++        if (Window() != nullptr)
++            button->SetTarget(BMessenger(this));
++        m_buttons.append(button);
++    }
++
++    relayout();
++}
++
++void BookmarksBar::AttachedToWindow()
++{
++    BView::AttachedToWindow();
++    m_window = BMessenger(Window());
++    for (auto* button : m_buttons)
++        button->SetTarget(BMessenger(this));
++    if (m_overflow != nullptr)
++        m_overflow->SetTarget(BMessenger(this));
++    relayout();
++}
++
++void BookmarksBar::FrameResized(float width, float height)
++{
++    BView::FrameResized(width, height);
++    relayout();
++}
++
++void BookmarksBar::Draw(BRect updateRect)
++{
++    BView::Draw(updateRect);
++    // A hairline under the bar to separate it from the page.
++    rgb_color shadow = tint_color(ui_color(B_PANEL_BACKGROUND_COLOR), B_DARKEN_2_TINT);
++    SetHighColor(shadow);
++    StrokeLine(BPoint(Bounds().left, Bounds().bottom), BPoint(Bounds().right, Bounds().bottom));
++}
++
++void BookmarksBar::relayout()
++{
++    float const width = Bounds().Width();
++    float const item_height = max(14.0f, Bounds().Height() - 4.0f);
++
++    AK::Vector<float> widths;
++    float total = kPad;
++    for (auto* button : m_buttons) {
++        float w = min(button->PreferredSize().width, kItemMaxWidth);
++        widths.append(w);
++        total += w + kPad;
++    }
++
++    float const overflow_width = 36.0f;
++    bool const need_overflow = total > width && !m_buttons.is_empty();
++    float const limit = need_overflow ? (width - overflow_width - kPad) : width;
++
++    float x = kPad;
++    m_has_overflow = false;
++    m_first_overflow = m_buttons.size();
++    for (size_t i = 0; i < m_buttons.size(); ++i) {
++        if (!m_has_overflow && x + widths[i] <= limit) {
++            m_buttons[i]->MoveTo(x, 2.0f);
++            m_buttons[i]->ResizeTo(widths[i], item_height);
++            if (m_buttons[i]->IsHidden())
++                m_buttons[i]->Show();
++            x += widths[i] + kPad;
++        } else {
++            if (!m_has_overflow) {
++                m_has_overflow = true;
++                m_first_overflow = i;
++            }
++            if (!m_buttons[i]->IsHidden())
++                m_buttons[i]->Hide();
++        }
++    }
++
++    if (m_has_overflow) {
++        if (m_overflow == nullptr) {
++            m_overflow = new BButton("overflow", B_UTF8_ELLIPSIS, new BMessage(kMsgBookmarkBarOverflow));
++            m_overflow->SetFlags(m_overflow->Flags() & ~B_NAVIGABLE);
++            AddChild(m_overflow);
++            if (Window() != nullptr)
++                m_overflow->SetTarget(BMessenger(this));
++        }
++        m_overflow->MoveTo(x, 2.0f);
++        m_overflow->ResizeTo(overflow_width, item_height);
++        if (m_overflow->IsHidden())
++            m_overflow->Show();
++    } else if (m_overflow != nullptr && !m_overflow->IsHidden()) {
++        m_overflow->Hide();
++    }
++
++    Invalidate();
++}
++
++void BookmarksBar::run_menu(AK::Vector<Child> const& items, BButton* anchor)
++{
++    if (items.is_empty() || anchor == nullptr)
++        return;
++    auto* menu = new BPopUpMenu("bookmarks", false, false);
++    for (auto const& child : items) {
++        auto* message = new BMessage(kMsgBookmarkBarClicked);
++        message->AddString("url", child.url);
++        auto* item = new BMenuItem(shorten(child.title).String(), message);
++        menu->AddItem(item);
++    }
++    // Synchronous, like the window's <select> and context menus: it blocks this looper while open and returns the
++    // chosen item. Forward its URL to the window afterwards rather than relying on an async delivery.
++    BPoint where = anchor->ConvertToScreen(BPoint(0, anchor->Bounds().Height()));
++    BMenuItem* chosen = menu->Go(where, false, true, false);
++    if (chosen != nullptr && chosen->Message() != nullptr) {
++        char const* url = nullptr;
++        if (chosen->Message()->FindString("url", &url) == B_OK && url != nullptr) {
++            BMessage click(kMsgBookmarkBarClicked);
++            click.AddString("url", url);
++            m_window.SendMessage(&click);
++        }
++    }
++    delete menu;
++}
++
++void BookmarksBar::MessageReceived(BMessage* message)
++{
++    switch (message->what) {
++    case kBarItemPressed: {
++        int32 index = message->GetInt32("idx", -1);
++        if (index < 0 || static_cast<size_t>(index) >= m_top.size())
++            return;
++        auto const& item = m_top[index];
++        if (item.is_folder) {
++            run_menu(item.children, index < static_cast<int32>(m_buttons.size()) ? m_buttons[index] : nullptr);
++        } else {
++            BMessage click(kMsgBookmarkBarClicked);
++            click.AddString("url", item.url);
++            m_window.SendMessage(&click);
++        }
++        return;
++    }
++    case kMsgBookmarkBarOverflow: {
++        AK::Vector<Child> items;
++        for (size_t i = m_first_overflow; i < m_top.size(); ++i) {
++            if (m_top[i].is_folder) {
++                for (auto const& child : m_top[i].children)
++                    items.append(child);
++            } else {
++                items.append({ m_top[i].url, m_top[i].label });
++            }
++        }
++        run_menu(items, m_overflow);
++        return;
++    }
++    default:
++        BView::MessageReceived(message);
++    }
++}
++
++}
+diff --git a/UI/Haiku/BookmarksWindow.h b/UI/Haiku/BookmarksWindow.h
+new file mode 100644
+index 00000000000..6b6bb51de8f
+--- /dev/null
++++ b/UI/Haiku/BookmarksWindow.h
+@@ -0,0 +1,43 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/Vector.h>
++#include <UI/Haiku/Bookmarks.h>
++
++#include <Messenger.h>
++#include <Window.h>
++
++class BListView;
++
++namespace Ladybird {
++
++// A small name/URL editor used both for "Add bookmark" (Cmd+D, empty id) and "Rename" from the manager (id set).
++// [W]. Asynchronous: on OK it sends `reply_what` ("id" when non-empty, "title", "url") to `target` and quits.
++void show_bookmark_edit_dialog(BMessenger target, uint32 reply_what, BString id, BString title, BString url, char const* window_title);
++
++// The "Manage Bookmarks" window: a flat, depth-indented list of the tree with Open / Rename / Delete. [W]. It
++// owns no store; it sends kMsgBookmarkOpen / kMsgBookmarkEditConfirmed / kMsgBookmarkRemove to the BrowserWindow
++// and is refreshed by kMsgBookmarkManagerRefresh. It tells the BrowserWindow when it closes.
++class BookmarksWindow final : public BWindow {
++public:
++    BookmarksWindow(BMessenger browser_window, AK::Vector<BookmarkEntry> entries);
++
++    virtual void MessageReceived(BMessage*) override;
++    virtual bool QuitRequested() override;
++
++private:
++    void populate(AK::Vector<BookmarkEntry> const&);
++    BookmarkEntry const* selected_entry() const;
++
++    BMessenger m_browser;
++    BListView* m_list { nullptr };
++    AK::Vector<BookmarkEntry> m_entries; // parallel to the list items
++    bool m_notified_closed { false };
++};
++
++}
+diff --git a/UI/Haiku/BookmarksWindow.cpp b/UI/Haiku/BookmarksWindow.cpp
+new file mode 100644
+index 00000000000..9dcf7f281c0
+--- /dev/null
++++ b/UI/Haiku/BookmarksWindow.cpp
+@@ -0,0 +1,223 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/BookmarksWindow.h>
++
++#include <Button.h>
++#include <InterfaceDefs.h>
++#include <LayoutBuilder.h>
++#include <ListItem.h>
++#include <ListView.h>
++#include <Message.h>
++#include <ScrollView.h>
++#include <String.h>
++#include <TextControl.h>
++
++namespace Ladybird {
++
++namespace {
++
++// Manage-window-internal codes (namespace byte 'O').
++constexpr uint32 kManageOpen = four_cc('l', 'b', 'O', '1');
++constexpr uint32 kManageRename = four_cc('l', 'b', 'O', '2');
++constexpr uint32 kManageDelete = four_cc('l', 'b', 'O', '3');
++constexpr uint32 kEditOk = four_cc('l', 'b', 'O', '6');
++constexpr uint32 kEditCancel = four_cc('l', 'b', 'O', '7');
++
++BString shorten(BString const& text, int32 limit)
++{
++    if (text.Length() <= limit)
++        return text;
++    BString out(text);
++    out.Truncate(limit - 1);
++    out << B_UTF8_ELLIPSIS;
++    return out;
++}
++
++// A two-field (Name, URL) editor. Replies exactly once with `reply_what` and quits.
++class BookmarkEditWindow final : public BWindow {
++public:
++    BookmarkEditWindow(BMessenger target, uint32 reply_what, BString id, BString title, BString url, char const* window_title)
++        : BWindow(BRect(200, 200, 640, 320), window_title, B_TITLED_WINDOW_LOOK, B_FLOATING_ALL_WINDOW_FEEL,
++              B_NOT_ZOOMABLE | B_NOT_MINIMIZABLE | B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS | B_CLOSE_ON_ESCAPE)
++        , m_target(target)
++        , m_reply_what(reply_what)
++        , m_id(id)
++    {
++        m_name = new BTextControl("name", "Name:", title.String(), nullptr);
++        m_url = new BTextControl("url", "URL:", url.String(), nullptr);
++        auto* ok = new BButton("ok", "OK", new BMessage(kEditOk));
++        auto* cancel = new BButton("cancel", "Cancel", new BMessage(kEditCancel));
++        BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_DEFAULT_SPACING)
++            .SetInsets(B_USE_WINDOW_SPACING)
++            .Add(m_name)
++            .Add(m_url)
++            .AddGroup(B_HORIZONTAL)
++                .AddGlue()
++                .Add(cancel)
++                .Add(ok)
++            .End();
++        SetDefaultButton(ok);
++        m_name->MakeFocus(true);
++        CenterOnScreen();
++    }
++
++    virtual void MessageReceived(BMessage* message) override
++    {
++        switch (message->what) {
++        case kEditOk:
++            reply();
++            Quit();
++            return;
++        case kEditCancel:
++            Quit();
++            return;
++        default:
++            BWindow::MessageReceived(message);
++        }
++    }
++
++private:
++    void reply()
++    {
++        BString url(m_url->Text());
++        if (url.Length() == 0)
++            return;
++        BMessage message(m_reply_what);
++        if (m_id.Length() > 0)
++            message.AddString("id", m_id);
++        message.AddString("title", m_name->Text());
++        message.AddString("url", url);
++        m_target.SendMessage(&message);
++    }
++
++    BMessenger m_target;
++    uint32 m_reply_what { 0 };
++    BString m_id;
++    BTextControl* m_name { nullptr };
++    BTextControl* m_url { nullptr };
++};
++
++}
++
++void show_bookmark_edit_dialog(BMessenger target, uint32 reply_what, BString id, BString title, BString url, char const* window_title)
++{
++    auto* window = new BookmarkEditWindow(target, reply_what, id, title, url, window_title);
++    window->Show();
++}
++
++BookmarksWindow::BookmarksWindow(BMessenger browser_window, AK::Vector<BookmarkEntry> entries)
++    : BWindow(BRect(220, 180, 700, 560), "Manage Bookmarks", B_TITLED_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL,
++          B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS | B_CLOSE_ON_ESCAPE)
++    , m_browser(browser_window)
++{
++    m_list = new BListView("bookmark list", B_SINGLE_SELECTION_LIST);
++    m_list->SetInvocationMessage(new BMessage(kManageOpen));
++    auto* scroll = new BScrollView("scroll", m_list, 0, false, true);
++
++    auto* open = new BButton("open", "Open", new BMessage(kManageOpen));
++    auto* rename = new BButton("rename", "Rename", new BMessage(kManageRename));
++    auto* remove = new BButton("delete", "Delete", new BMessage(kManageDelete));
++    auto* close = new BButton("close", "Close", new BMessage(B_QUIT_REQUESTED));
++
++    BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_SMALL_SPACING)
++        .SetInsets(B_USE_WINDOW_SPACING)
++        .Add(scroll, 1.0f)
++        .AddGroup(B_HORIZONTAL, B_USE_SMALL_SPACING)
++            .Add(open)
++            .Add(rename)
++            .Add(remove)
++            .AddGlue()
++            .Add(close)
++        .End();
++
++    populate(entries);
++}
++
++void BookmarksWindow::populate(AK::Vector<BookmarkEntry> const& entries)
++{
++    int32 previous = m_list->CurrentSelection(0);
++    while (BListItem* item = m_list->RemoveItem(static_cast<int32>(0)))
++        delete item;
++
++    m_entries = entries;
++    for (auto const& entry : m_entries) {
++        BString label;
++        for (int32 d = 0; d < entry.depth; ++d)
++            label << "    ";
++        if (entry.is_folder) {
++            label << "[ " << (entry.title.Length() > 0 ? entry.title : BString("folder")) << " ]";
++        } else {
++            BString title = entry.title.Length() > 0 ? entry.title : entry.url;
++            label << shorten(title, 48);
++            if (entry.url.Length() > 0)
++                label << "   " << shorten(entry.url, 60);
++        }
++        m_list->AddItem(new BStringItem(label.String()));
++    }
++
++    if (previous >= 0 && previous < static_cast<int32>(m_entries.size()))
++        m_list->Select(previous);
++}
++
++BookmarkEntry const* BookmarksWindow::selected_entry() const
++{
++    int32 index = m_list->CurrentSelection(0);
++    if (index < 0 || static_cast<size_t>(index) >= m_entries.size())
++        return nullptr;
++    return &m_entries[index];
++}
++
++void BookmarksWindow::MessageReceived(BMessage* message)
++{
++    switch (message->what) {
++    case kManageOpen: {
++        auto const* entry = selected_entry();
++        if (entry == nullptr || entry->is_folder || entry->url.Length() == 0)
++            return;
++        BMessage open(kMsgBookmarkOpen);
++        open.AddString("url", entry->url);
++        m_browser.SendMessage(&open);
++        return;
++    }
++    case kManageRename: {
++        auto const* entry = selected_entry();
++        if (entry == nullptr || entry->is_folder)
++            return;
++        show_bookmark_edit_dialog(m_browser, kMsgBookmarkEditConfirmed, entry->id, entry->title, entry->url, "Edit Bookmark");
++        return;
++    }
++    case kManageDelete: {
++        auto const* entry = selected_entry();
++        if (entry == nullptr)
++            return;
++        BMessage remove(kMsgBookmarkRemove);
++        remove.AddString("id", entry->id);
++        m_browser.SendMessage(&remove);
++        return;
++    }
++    case kMsgBookmarkManagerRefresh: {
++        AK::Vector<BookmarkEntry> entries;
++        parse_bookmark_entries(*message, entries);
++        populate(entries);
++        return;
++    }
++    default:
++        BWindow::MessageReceived(message);
++    }
++}
++
++bool BookmarksWindow::QuitRequested()
++{
++    if (!m_notified_closed) {
++        m_notified_closed = true;
++        BMessage closed(kMsgBookmarkManagerClosed);
++        m_browser.SendMessage(&closed);
++    }
++    return true;
++}
++
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000000..a15d621f71
+index 00000000000..3e654383dba
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,121 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1500,6 +2464,7 @@ index 0000000000..a15d621f71
 +#include <AK/Function.h>
 +#include <AK/HashMap.h>
 +
++#include <UI/Haiku/Bookmarks.h>
 +#include <UI/Haiku/Messages.h>
 +
 +#include <Messenger.h>
@@ -1515,6 +2480,7 @@ index 0000000000..a15d621f71
 +
 +namespace Ladybird {
 +
++class BookmarksBar;
 +class CrashOverlay;
 +class PageView;
 +class Tab;
@@ -1562,6 +2528,11 @@ index 0000000000..a15d621f71
 +    void enter_fullscreen(u64 tab_id);
 +    void exit_fullscreen(u64 tab_id);
 +    void update_crash_overlay(TabState&);
++    void request_bookmarks();
++    void apply_bookmarks(BMessage const&);
++    void add_bookmark_for_current_tab();
++    void toggle_bookmarks_bar();
++    void show_bookmarks_manager();
 +
 +    u64 m_model_id { 0 };
 +    Optional<u64> m_current_tab_id;
@@ -1593,15 +2564,21 @@ index 0000000000..a15d621f71
 +
 +    HashMap<u64, BMessenger> m_open_color_pickers; // color picker id -> its panel
 +    bool m_may_quit { false };
++
++    BookmarksBar* m_bookmarks_bar { nullptr };
++    AK::Vector<BookmarkEntry> m_bookmarks;
++    BMessenger m_bookmarks_manager;
++    bool m_bookmarks_manager_open { false };
++    bool m_bookmarks_bar_visible { false };
 +};
 +
 +}
 diff --git a/UI/Haiku/CMakeLists.txt b/UI/Haiku/CMakeLists.txt
 new file mode 100644
-index 0000000000..f44302fb5e
+index 00000000000..5c0118e60c2
 --- /dev/null
 +++ b/UI/Haiku/CMakeLists.txt
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,54 @@
 +# Native Haiku (DeBeOS) chrome for Ladybird.
 +#
 +# Threading model, which every file here follows (see Application.h):
@@ -1612,6 +2589,9 @@ index 0000000000..f44302fb5e
 +add_executable(ladybird main.cpp)
 +target_sources(ladybird PRIVATE
 +    Application.cpp
++    Bookmarks.cpp
++    BookmarksBar.cpp
++    BookmarksWindow.cpp
 +    BrowserWindow.cpp
 +    CrashOverlay.cpp
 +    Dialogs.cpp
