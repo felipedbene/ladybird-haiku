@@ -911,10 +911,10 @@ index 0000000000..0abd010723
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..6e2a24dcf2
+index 0000000000..5547747609
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,1825 @@
+@@ -0,0 +1,1979 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1484,6 +1484,11 @@ index 0000000000..6e2a24dcf2
 +    auto state = m_tabs.take(tab_id);
 +    if (!state.has_value())
 +        return;
++    if (!state->url.is_empty()) {
++        m_closed_tabs.append(state->url);
++        if (m_closed_tabs.size() > 25)
++            m_closed_tabs.remove(0);
++    }
 +    m_tab_strip->remove_tab(tab_id);
 +    m_pages->RemoveView(state->page_view);
 +    state->page_view->RemoveSelf();
@@ -1851,6 +1856,149 @@ index 0000000000..6e2a24dcf2
 +    delete popup;
 +}
 +
++namespace {
++// Per-tab context-menu actions (issue #7). Item messages carry this under "action".
++enum TabMenuAction {
++    TabReload = 1,
++    TabDuplicate,
++    TabTogglePin,
++    TabClose,
++    TabCloseOthers,
++    TabCloseToRight,
++    TabMoveToNewWindow,
++    TabNewGroup,
++    TabToggleCollapse,
++    TabUngroup,
++};
++}
++
++// The per-tab context menu, raised by a right-click in the TabStrip. Built and run on the window thread; actions
++// that touch the engine (reload, duplicate, close, move to a new window) are posted to the Core thread, while
++// pin/group/order are window-side operations on the TabStrip's own model.
++void BrowserWindow::show_tab_context_menu(BMessage const& message)
++{
++    uint64 tab_id = 0;
++    if (message.FindUInt64("tab", &tab_id) != B_OK)
++        return;
++    auto it = m_tabs.find(tab_id);
++    if (it == m_tabs.end())
++        return;
++    auto url = it->value.url;
++
++    bool pinned = m_tab_strip->is_pinned(tab_id);
++    i32 group_id = m_tab_strip->group_of(tab_id);
++
++    auto* popup = new BPopUpMenu("tab menu", false, false);
++    auto add = [](BMenu* menu, char const* label, int32 action, bool enabled = true) {
++        auto* item_message = new BMessage('tbma');
++        item_message->AddInt32("action", action);
++        auto* item = new BMenuItem(label, item_message);
++        item->SetEnabled(enabled);
++        menu->AddItem(item);
++    };
++
++    add(popup, "Reload", TabReload);
++    add(popup, "Duplicate", TabDuplicate);
++    add(popup, pinned ? "Unpin Tab" : "Pin Tab", TabTogglePin);
++
++    popup->AddSeparatorItem();
++    auto* group_menu = new BMenu("Tab Group");
++    add(group_menu, "New Group", TabNewGroup, !pinned);
++    if (group_id >= 0) {
++        add(group_menu, "Collapse / Expand Group", TabToggleCollapse);
++        add(group_menu, "Remove from Group", TabUngroup);
++    }
++    popup->AddItem(group_menu);
++
++    popup->AddSeparatorItem();
++    add(popup, "Close Tab", TabClose, !pinned);
++    add(popup, "Close Other Tabs", TabCloseOthers);
++    add(popup, "Close Tabs to the Right", TabCloseToRight);
++    popup->AddSeparatorItem();
++    add(popup, "Move Tab to New Window", TabMoveToNewWindow);
++
++    BPoint where(message.GetInt32("x", 0), message.GetInt32("y", 0));
++    BMenuItem* chosen = popup->Go(where, false, true, false);
++    int32 action = 0;
++    if (chosen != nullptr && chosen->Message() != nullptr)
++        chosen->Message()->FindInt32("action", &action);
++    delete popup;
++
++    switch (action) {
++    case TabReload:
++        post_to_tab(tab_id, [](Tab& tab) { tab.reload_or_stop(); });
++        break;
++    case TabDuplicate:
++        post_to_model([url](WindowModel& model) {
++            auto& tab = model.create_new_tab(Web::HTML::ActivateTab::Yes);
++            if (auto input = String::from_utf8(url.view()); !input.is_error() && !input.value().is_empty())
++                tab.navigate_from_user_input(input.release_value());
++        });
++        break;
++    case TabTogglePin:
++        m_tab_strip->toggle_pinned(tab_id);
++        break;
++    case TabNewGroup:
++        m_tab_strip->new_group_from_tab(tab_id);
++        break;
++    case TabToggleCollapse:
++        if (auto group = m_tab_strip->group_of(tab_id); group >= 0)
++            m_tab_strip->toggle_group_collapsed(group);
++        break;
++    case TabUngroup:
++        m_tab_strip->remove_tab_from_group(tab_id);
++        break;
++    case TabClose:
++        post_to_model([tab_id](WindowModel& model) { model.request_close_tab(tab_id); });
++        break;
++    case TabCloseOthers:
++        for (auto id : m_tab_strip->tab_order()) {
++            if (id == tab_id || m_tab_strip->is_pinned(id))
++                continue;
++            post_to_model([id](WindowModel& model) { model.request_close_tab(id); });
++        }
++        break;
++    case TabCloseToRight: {
++        bool after = false;
++        for (auto id : m_tab_strip->tab_order()) {
++            if (id == tab_id) {
++                after = true;
++                continue;
++            }
++            if (!after || m_tab_strip->is_pinned(id))
++                continue;
++            post_to_model([id](WindowModel& model) { model.request_close_tab(id); });
++        }
++        break;
++    }
++    case TabMoveToNewWindow:
++        post_to_model([url, tab_id](WindowModel& model) {
++            auto& window = Application::the().new_window({ WebView::Application::settings().new_tab_page_url() });
++            if (auto input = String::from_utf8(url.view()); !input.is_error() && !input.value().is_empty()) {
++                if (auto* tab = window.current_tab())
++                    tab->navigate_from_user_input(input.release_value());
++            }
++            model.request_close_tab(tab_id);
++        });
++        break;
++    default:
++        break;
++    }
++}
++
++// Command+Shift+T: reopen the most recently closed tab in this window, loading its last URL into a fresh tab.
++void BrowserWindow::reopen_closed_tab()
++{
++    if (m_closed_tabs.is_empty())
++        return;
++    auto url = m_closed_tabs.take_last();
++    post_to_model([url](WindowModel& model) {
++        auto& tab = model.create_new_tab(Web::HTML::ActivateTab::Yes);
++        if (auto input = String::from_utf8(url.view()); !input.is_error() && !input.value().is_empty())
++            tab.navigate_from_user_input(input.release_value());
++    });
++}
++
 +// Builds a native menu level from the serialized tree (Tab::serialize_menu_level). Leading, trailing and repeated
 +// separators are dropped so hiding the engine's invisible actions cannot leave a stray divider.
 +void BrowserWindow::populate_context_menu(BMenu* menu, BMessage const& level)
@@ -2143,6 +2291,12 @@ index 0000000000..6e2a24dcf2
 +        return;
 +    case kMsgShowContextMenu:
 +        show_context_menu(*message);
++        return;
++    case kMsgShowTabMenu:
++        show_tab_context_menu(*message);
++        return;
++    case kMsgCmdReopenClosedTab:
++        reopen_closed_tab();
 +        return;
 +    case kMsgEnterFullscreen:
 +        enter_fullscreen(tab_id);
@@ -2742,10 +2896,10 @@ index 0000000000..6e2a24dcf2
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000000..5ec71ac1de
+index 0000000000..97dbab5023
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,189 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2848,6 +3002,8 @@ index 0000000000..5ec71ac1de
 +    void clear_file_picker();
 +    void show_select_dropdown(u64 tab_id, BMessage const& request);
 +    void show_context_menu(BMessage const&);
++    void show_tab_context_menu(BMessage const&);
++    void reopen_closed_tab();
 +    void populate_context_menu(BMenu*, BMessage const& level);
 +    void show_history_menu(BMessage const&);
 +    void enter_fullscreen(u64 tab_id);
@@ -2884,6 +3040,7 @@ index 0000000000..5ec71ac1de
 +    bool m_is_private { false }; // a private-browsing window: carries a visual marker and an ephemeral session
 +    Optional<u64> m_current_tab_id;
 +    HashMap<u64, TabState> m_tabs;
++    Vector<ByteString> m_closed_tabs; // recently closed tab URLs; Command+Shift+T pops the newest (issue #7)
 +
 +    TabStrip* m_tab_strip { nullptr };
 +    BMenuBar* m_menu_bar { nullptr };
@@ -3752,10 +3909,10 @@ index 0000000..0da057d
 
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 0000000000..f234d0cb19
+index 0000000000..34bac63af3
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,147 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -3897,6 +4054,9 @@ index 0000000000..f234d0cb19
 +    // Profiles track (issue #7 P2). Private codes in this track's namespace byte 'q'; BrowserWindow-internal.
 +    kMsgShowProfilePrompt = four_cc('l', 'b', 'q', 'p'), // open the "open window in profile" name prompt
 +    kMsgNewProfileWindow = four_cc('l', 'b', 'q', 'P'),  // ProfilePrompt -> window: "profile" string, launch a new process
++
++    // Tab management (issue #7 P2), private to the tabmgmt track (namespace byte 'a').
++    kMsgShowTabMenu = four_cc('l', 'b', 'a', 'M'), // TabStrip -> window: { tab, x, y } screen coords
 +};
 +
 +}
@@ -5742,10 +5902,10 @@ index 0000000000..dac7edc9ef
 +}
 diff --git a/UI/Haiku/TabStrip.cpp b/UI/Haiku/TabStrip.cpp
 new file mode 100644
-index 0000000000..d77ca46531
+index 0000000000..496a1b81c1
 --- /dev/null
 +++ b/UI/Haiku/TabStrip.cpp
-@@ -0,0 +1,399 @@
+@@ -0,0 +1,765 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -5755,6 +5915,8 @@ index 0000000000..d77ca46531
 +#include <UI/Haiku/Messages.h>
 +#include <UI/Haiku/TabStrip.h>
 +
++#include <AppDefs.h>
++#include <Message.h>
 +#include <String.h>
 +#include <Window.h>
 +
@@ -5763,11 +5925,30 @@ index 0000000000..d77ca46531
 +namespace Ladybird {
 +
 +static constexpr float maximum_tab_width = 220;
++static constexpr float minimum_tab_width = 70;
++static constexpr float pinned_tab_width = 44;
 +static constexpr float close_box_size = 12;
++static constexpr float group_bar_height = 3;
++static constexpr float drag_threshold = 6;
 +static constexpr float favicon_size = 16;
 +static constexpr float audio_glyph_size = 14;
 +static constexpr float new_tab_button_size = 30;
 +static constexpr bigtime_t throbber_interval = 90000; // 90 ms per spinner step
++
++// A small palette for new groups, cycled by group id.
++static rgb_color group_palette(i32 index)
++{
++    static rgb_color const colors[] = {
++        { 66, 133, 244, 255 },  // blue
++        { 219, 68, 55, 255 },   // red
++        { 198, 145, 0, 255 },   // amber
++        { 15, 157, 88, 255 },   // green
++        { 171, 71, 188, 255 },  // purple
++        { 230, 100, 55, 255 },  // orange
++    };
++    auto count = static_cast<i32>(sizeof(colors) / sizeof(colors[0]));
++    return colors[((index % count) + count) % count];
++}
 +
 +TabStrip::TabStrip()
 +    : BView("tab strip", B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE | B_FRAME_EVENTS)
@@ -5814,28 +5995,109 @@ index 0000000000..d77ca46531
 +    return new_tab_button_size;
 +}
 +
-+float TabStrip::tab_width() const
++Optional<size_t> TabStrip::item_index_of(u64 tab_id) const
 +{
-+    if (m_items.is_empty())
++    for (size_t i = 0; i < m_items.size(); ++i) {
++        if (m_items[i].tab_id == tab_id)
++            return i;
++    }
++    return {};
++}
++
++TabStrip::Group* TabStrip::group(i32 group_id)
++{
++    for (auto& g : m_groups) {
++        if (g.id == group_id)
++            return &g;
++    }
++    return nullptr;
++}
++
++TabStrip::Group const* TabStrip::group(i32 group_id) const
++{
++    for (auto const& g : m_groups) {
++        if (g.id == group_id)
++            return &g;
++    }
++    return nullptr;
++}
++
++float TabStrip::tab_width_for(size_t normal_count, float reserved) const
++{
++    if (normal_count == 0)
 +        return maximum_tab_width;
-+    auto available = max(0.0f, Bounds().Width() - new_tab_button_width());
-+    return min(maximum_tab_width, available / static_cast<float>(m_items.size()));
++    auto available = Bounds().Width() - reserved;
++    if (available < minimum_tab_width)
++        available = minimum_tab_width * static_cast<float>(normal_count);
++    auto width = available / static_cast<float>(normal_count);
++    if (width > maximum_tab_width)
++        width = maximum_tab_width;
++    if (width < minimum_tab_width)
++        width = minimum_tab_width;
++    return width;
 +}
 +
-+BRect TabStrip::frame_for(size_t index) const
++// The display order: pinned run first, then one slot per expanded tab, and one pill per collapsed group placed at
++// its first member's position. Hidden (collapsed) members contribute no slot. The trailing '+' button's width is
++// reserved so the last tab never runs under it.
++Vector<TabStrip::Slot> TabStrip::build_slots() const
 +{
-+    auto width = tab_width();
-+    auto left = floorf(index * width);
-+    return BRect(left, 0, floorf(left + width) - 1, Bounds().bottom);
++    struct Pre {
++        bool pill { false };
++        size_t item_index { 0 };
++        i32 group_id { -1 };
++        float width { 0 };
++    };
++    Vector<Pre> pre;
++    Vector<i32> emitted_groups;
++    float reserved = new_tab_button_width();
++    size_t normal_count = 0;
++
++    for (size_t i = 0; i < m_items.size(); ++i) {
++        auto const& item = m_items[i];
++        auto const* g = item.group_id >= 0 ? group(item.group_id) : nullptr;
++        if (g && g->collapsed) {
++            if (emitted_groups.contains_slow(g->id))
++                continue;
++            emitted_groups.append(g->id);
++            BString label { g->name.characters() };
++            float w = StringWidth(label.String()) + 24 + group_bar_height;
++            pre.append({ true, i, g->id, w });
++            reserved += w;
++            continue;
++        }
++        if (item.pinned) {
++            pre.append({ false, i, item.group_id, pinned_tab_width });
++            reserved += pinned_tab_width;
++        } else {
++            pre.append({ false, i, item.group_id, 0 });
++            ++normal_count;
++        }
++    }
++
++    float normal_width = tab_width_for(normal_count, reserved);
++    Vector<Slot> slots;
++    float x = 0;
++    for (auto const& p : pre) {
++        float w = p.width;
++        if (!p.pill && !m_items[p.item_index].pinned)
++            w = normal_width;
++        BRect frame(floorf(x), 0, floorf(x + w) - 1, Bounds().bottom);
++        slots.append({ p.pill, p.item_index, p.group_id, frame });
++        x += w;
++    }
++    return slots;
 +}
 +
-+BRect TabStrip::favicon_box_for(BRect tab_frame) const
++// A pinned tab is compact: its favicon is centred. A normal tab keeps the favicon at the left of the label.
++BRect TabStrip::favicon_box_for(BRect tab_frame, bool pinned) const
 +{
 +    auto top = floorf((tab_frame.Height() - favicon_size) / 2);
-+    return BRect(tab_frame.left + 7, top, tab_frame.left + 7 + favicon_size, top + favicon_size);
++    auto left = pinned ? floorf(tab_frame.left + (tab_frame.Width() - favicon_size) / 2) - 3 : tab_frame.left + 7;
++    return BRect(left, top, left + favicon_size, top + favicon_size);
 +}
 +
-+BRect TabStrip::close_box_for(BRect tab_frame) const
++BRect TabStrip::close_box_for(BRect tab_frame, bool) const
 +{
 +    auto top = floorf((tab_frame.Height() - close_box_size) / 2);
 +    return BRect(tab_frame.right - close_box_size - 6, top, tab_frame.right - 6, top + close_box_size);
@@ -5849,18 +6111,38 @@ index 0000000000..d77ca46531
 +    return BRect(right - audio_glyph_size, top, right, top + audio_glyph_size);
 +}
 +
-+// The new-tab button sits at the end of the strip, just past the last tab, so '+' lives in the
-+// tab strip rather than the toolbar (issue #6, finding 4).
-+BRect TabStrip::new_tab_button_frame() const
++// The new-tab button sits at the end of the strip, just past the last slot, so '+' lives in the tab strip rather
++// than the toolbar (issue #6, finding 4).
++BRect TabStrip::new_tab_button_frame(Vector<Slot> const& slots) const
 +{
-+    auto left = floorf(m_items.size() * tab_width());
++    auto left = slots.is_empty() ? 0.0f : slots.last().frame.right + 1;
 +    auto right = min(left + new_tab_button_width(), Bounds().right);
 +    return BRect(left, 0, right, Bounds().bottom);
 +}
 +
++void TabStrip::enforce_pinned_invariant()
++{
++    Vector<Item> pinned;
++    Vector<Item> rest;
++    for (auto& item : m_items) {
++        if (item.pinned)
++            pinned.append(move(item));
++        else
++            rest.append(move(item));
++    }
++    m_items.clear();
++    for (auto& item : pinned)
++        m_items.append(move(item));
++    for (auto& item : rest)
++        m_items.append(move(item));
++}
++
 +void TabStrip::add_tab(u64 tab_id)
 +{
-+    m_items.append({ tab_id, "New Tab" });
++    Item item;
++    item.tab_id = tab_id;
++    item.label = "New Tab";
++    m_items.append(move(item));
 +    Invalidate();
 +}
 +
@@ -5874,6 +6156,14 @@ index 0000000000..d77ca46531
 +    });
 +    if (m_selected == tab_id)
 +        m_selected = {};
++    // Drop groups that have no members left.
++    m_groups.remove_all_matching([this](Group const& g) {
++        for (auto const& item : m_items) {
++            if (item.group_id == g.id)
++                return false;
++        }
++        return true;
++    });
 +    update_throbber();
 +    Invalidate();
 +}
@@ -5933,6 +6223,133 @@ index 0000000000..d77ca46531
 +            return;
 +        }
 +    }
++}
++
++void TabStrip::set_theme_color(Optional<rgb_color> const& color)
++{
++    m_has_theme_color = color.has_value();
++    if (color.has_value())
++        m_theme_color = color.value();
++    Invalidate();
++}
++
++Vector<u64> TabStrip::tab_order() const
++{
++    Vector<u64> order;
++    for (auto const& item : m_items)
++        order.append(item.tab_id);
++    return order;
++}
++
++bool TabStrip::is_pinned(u64 tab_id) const
++{
++    auto idx = item_index_of(tab_id);
++    return idx.has_value() && m_items[*idx].pinned;
++}
++
++void TabStrip::toggle_pinned(u64 tab_id)
++{
++    auto idx = item_index_of(tab_id);
++    if (!idx.has_value())
++        return;
++    m_items[*idx].pinned = !m_items[*idx].pinned;
++    if (m_items[*idx].pinned)
++        m_items[*idx].group_id = -1; // a pinned tab leaves its group (kept simple)
++    enforce_pinned_invariant();
++    Invalidate();
++}
++
++void TabStrip::move_tab(u64 tab_id, size_t to_index)
++{
++    auto from = item_index_of(tab_id);
++    if (!from.has_value())
++        return;
++    if (to_index >= m_items.size())
++        to_index = m_items.size() - 1;
++    if (*from == to_index)
++        return;
++    auto item = m_items.take(*from);
++    m_items.insert(to_index, move(item));
++    enforce_pinned_invariant();
++    Invalidate();
++}
++
++i32 TabStrip::new_group_from_tab(u64 tab_id)
++{
++    auto idx = item_index_of(tab_id);
++    if (!idx.has_value() || m_items[*idx].pinned)
++        return -1;
++    Group g;
++    g.id = m_next_group_id++;
++    g.name = ByteString::formatted("Group {}", g.id);
++    g.color = group_palette(g.id - 1);
++    g.collapsed = false;
++    m_groups.append(g);
++    m_items[*idx].group_id = g.id;
++    Invalidate();
++    return g.id;
++}
++
++void TabStrip::add_tab_to_group(u64 tab_id, i32 group_id)
++{
++    auto idx = item_index_of(tab_id);
++    if (!idx.has_value() || m_items[*idx].pinned || !group(group_id))
++        return;
++    m_items[*idx].group_id = group_id;
++    Invalidate();
++}
++
++void TabStrip::remove_tab_from_group(u64 tab_id)
++{
++    auto idx = item_index_of(tab_id);
++    if (!idx.has_value())
++        return;
++    m_items[*idx].group_id = -1;
++    m_groups.remove_all_matching([this](Group const& g) {
++        for (auto const& item : m_items) {
++            if (item.group_id == g.id)
++                return false;
++        }
++        return true;
++    });
++    Invalidate();
++}
++
++void TabStrip::set_group_name(i32 group_id, ByteString name)
++{
++    if (auto* g = group(group_id)) {
++        g->name = name.is_empty() ? ByteString { "Group" } : move(name);
++        Invalidate();
++    }
++}
++
++void TabStrip::toggle_group_collapsed(i32 group_id)
++{
++    if (auto* g = group(group_id)) {
++        g->collapsed = !g->collapsed;
++        Invalidate();
++    }
++}
++
++i32 TabStrip::group_of(u64 tab_id) const
++{
++    auto idx = item_index_of(tab_id);
++    return idx.has_value() ? m_items[*idx].group_id : -1;
++}
++
++ByteString TabStrip::group_name(i32 group_id) const
++{
++    if (auto const* g = group(group_id))
++        return g->name;
++    return {};
++}
++
++Vector<i32> TabStrip::group_ids() const
++{
++    Vector<i32> ids;
++    for (auto const& g : m_groups)
++        ids.append(g.id);
++    return ids;
 +}
 +
 +// One repeating pulse drives every loading tab's spinner; it runs only while at least one tab is
@@ -6024,14 +6441,6 @@ index 0000000000..d77ca46531
 +    PopState();
 +}
 +
-+void TabStrip::set_theme_color(Optional<rgb_color> const& color)
-+{
-+    m_has_theme_color = color.has_value();
-+    if (color.has_value())
-+        m_theme_color = color.value();
-+    Invalidate();
-+}
-+
 +void TabStrip::FrameResized(float width, float height)
 +{
 +    BView::FrameResized(width, height);
@@ -6049,9 +6458,28 @@ index 0000000000..d77ca46531
 +    SetHighColor(base);
 +    FillRect(Bounds());
 +
-+    for (size_t i = 0; i < m_items.size(); ++i) {
-+        auto const& item = m_items[i];
-+        auto frame = frame_for(i);
++    font_height metrics;
++    GetFontHeight(&metrics);
++    float baseline = floorf((Bounds().Height() + metrics.ascent - metrics.descent) / 2);
++
++    auto slots = build_slots();
++    for (auto const& slot : slots) {
++        if (slot.is_group_pill) {
++            auto const* g = group(slot.group_id);
++            auto frame = slot.frame.InsetByCopy(2, 3);
++            rgb_color color = g ? g->color : base;
++            SetHighColor(color);
++            FillRect(frame);
++            BString label { g ? g->name.characters() : "Group" };
++            TruncateString(&label, B_TRUNCATE_END, frame.Width() - 10);
++            SetHighColor(make_color(255, 255, 255, 255));
++            SetLowColor(color);
++            DrawString(label.String(), BPoint(frame.left + 6, baseline));
++            continue;
++        }
++
++        auto const& item = m_items[slot.item_index];
++        auto frame = slot.frame;
 +        auto selected = m_selected == item.tab_id;
 +
 +        auto body = frame.InsetByCopy(1, 2);
@@ -6060,18 +6488,36 @@ index 0000000000..d77ca46531
 +        SetHighColor(tint_color(base, B_DARKEN_3_TINT));
 +        StrokeRect(body);
 +
++        // Group colour bar along the top edge of an expanded grouped tab.
++        if (item.group_id >= 0) {
++            if (auto const* g = group(item.group_id)) {
++                SetHighColor(g->color);
++                FillRect(BRect(frame.left + 2, frame.top + 2, frame.right - 2, frame.top + 2 + group_bar_height));
++            }
++        }
++
 +        // Active-tab cue (issue #6, finding 3): the selected tab keeps the document background and carries a
 +        // solid accent bar along its top edge, so the active tab is unmistakable. It always names the page shown
 +        // below, because select() is driven only by WindowModel::activate_tab (the same signal that swaps the card).
++        // Drawn after the group bar so the active cue wins on a grouped tab.
 +        if (selected) {
 +            SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
 +            FillRect(BRect(body.left, body.top, body.right, body.top + 2));
 +        }
 +
-+        auto icon_box = favicon_box_for(frame);
++        auto icon_box = favicon_box_for(frame, item.pinned);
 +        draw_favicon_area(icon_box, item);
 +
-+        auto close_box = close_box_for(frame);
++        if (item.pinned) {
++            // A pin mark so a pinned (compact) tab reads as pinned without a close box. A small square rather than
++            // an ellipse, so it also shows in remote-desktop captures, which do not paint arcs.
++            SetHighColor(tint_color(base, B_DARKEN_4_TINT));
++            float cy = floorf(frame.Height() / 2);
++            FillRect(BRect(frame.right - 9, cy - 2, frame.right - 6, cy + 1));
++            continue;
++        }
++
++        auto close_box = close_box_for(frame, false);
 +        bool show_audio = item.audio_playing || item.audio_muted;
 +        float text_right = close_box.left - 6;
 +        if (show_audio) {
@@ -6081,17 +6527,12 @@ index 0000000000..d77ca46531
 +        }
 +
 +        float text_left = icon_box.right + 6;
-+        float label_width = text_right - text_left;
-+        if (label_width < 0)
-+            label_width = 0;
 +        BString label { item.label.characters() };
-+        TruncateString(&label, B_TRUNCATE_END, label_width);
-+        font_height metrics;
-+        GetFontHeight(&metrics);
++        TruncateString(&label, B_TRUNCATE_END, max(10.0f, text_right - text_left));
 +        auto unselected_text = m_has_theme_color ? readable(tint_color(base, B_DARKEN_1_TINT)) : ui_color(B_PANEL_TEXT_COLOR);
 +        SetHighColor(selected ? ui_color(B_DOCUMENT_TEXT_COLOR) : unselected_text);
 +        SetLowColor(selected ? ui_color(B_DOCUMENT_BACKGROUND_COLOR) : tint_color(base, B_DARKEN_1_TINT));
-+        DrawString(label.String(), BPoint(text_left, floorf((frame.Height() + metrics.ascent - metrics.descent) / 2)));
++        DrawString(label.String(), BPoint(text_left, baseline));
 +
 +        // The close glyph: a drawn cross, so it does not depend on a font having U+00D7.
 +        SetHighColor(tint_color(base, B_DARKEN_4_TINT));
@@ -6101,7 +6542,7 @@ index 0000000000..d77ca46531
 +    }
 +
 +    // The new-tab button at the end of the strip (issue #6, finding 4): a bordered box with a drawn '+'.
-+    auto button = new_tab_button_frame();
++    auto button = new_tab_button_frame(slots);
 +    auto button_body = button.InsetByCopy(2, 3);
 +    SetHighColor(tint_color(base, B_LIGHTEN_1_TINT));
 +    FillRect(button_body);
@@ -6120,37 +6561,122 @@ index 0000000000..d77ca46531
 +{
 +    if (!Window())
 +        return;
++    int32 buttons = 0;
++    if (auto* current = Window()->CurrentMessage())
++        current->FindInt32("buttons", &buttons);
++
++    auto slots = build_slots();
++
 +    // New-tab button at the end of the strip (issue #6, finding 4).
-+    if (new_tab_button_frame().Contains(where)) {
-+        Window()->PostMessage(kMsgNewTab);
++    if (new_tab_button_frame(slots).Contains(where)) {
++        if (!(buttons & B_SECONDARY_MOUSE_BUTTON))
++            Window()->PostMessage(kMsgNewTab);
 +        return;
 +    }
-+    for (size_t i = 0; i < m_items.size(); ++i) {
-+        auto frame = frame_for(i);
-+        if (!frame.Contains(where))
++
++    for (auto const& slot : slots) {
++        if (!slot.frame.Contains(where))
 +            continue;
-+        auto const& item = m_items[i];
++
++        if (slot.is_group_pill) {
++            // A collapsed group's pill: primary click expands it; right click offers the group menu via its first tab.
++            if (buttons & B_SECONDARY_MOUSE_BUTTON) {
++                for (auto const& item : m_items) {
++                    if (item.group_id == slot.group_id) {
++                        BMessage message(kMsgShowTabMenu);
++                        message.AddUInt64("tab", item.tab_id);
++                        auto screen = ConvertToScreen(where);
++                        message.AddInt32("x", static_cast<int32>(screen.x));
++                        message.AddInt32("y", static_cast<int32>(screen.y));
++                        Window()->PostMessage(&message);
++                        break;
++                    }
++                }
++                return;
++            }
++            toggle_group_collapsed(slot.group_id);
++            return;
++        }
++
++        auto const& item = m_items[slot.item_index];
++        if (buttons & B_SECONDARY_MOUSE_BUTTON) {
++            BMessage message(kMsgShowTabMenu);
++            message.AddUInt64("tab", item.tab_id);
++            auto screen = ConvertToScreen(where);
++            message.AddInt32("x", static_cast<int32>(screen.x));
++            message.AddInt32("y", static_cast<int32>(screen.y));
++            Window()->PostMessage(&message);
++            return;
++        }
++
 +        // The speaker glyph toggles that tab's mute state (issue #7).
-+        if ((item.audio_playing || item.audio_muted) && audio_box_for(frame).Contains(where)) {
++        if (!item.pinned && (item.audio_playing || item.audio_muted) && audio_box_for(slot.frame).Contains(where)) {
 +            BMessage mute(kMsgToggleTabMute);
 +            mute.AddUInt64("tab", item.tab_id);
 +            Window()->PostMessage(&mute);
 +            return;
 +        }
-+        BMessage message(close_box_for(frame).Contains(where) ? kMsgCloseTab : kMsgSelectTab);
-+        message.AddUInt64("tab", item.tab_id);
-+        Window()->PostMessage(&message);
++
++        m_press_active = true;
++        m_dragging = false;
++        m_press_point = where;
++        m_press_tab = item.tab_id;
++        m_press_on_close = !item.pinned && close_box_for(slot.frame, false).Contains(where);
++        SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
 +        return;
 +    }
++}
++
++void TabStrip::MouseMoved(BPoint where, uint32, BMessage const*)
++{
++    if (!m_press_active || m_press_on_close)
++        return;
++    if (!m_dragging && fabsf(where.x - m_press_point.x) < drag_threshold)
++        return;
++    m_dragging = true;
++
++    auto press_idx = item_index_of(m_press_tab);
++    if (!press_idx.has_value())
++        return;
++    bool pinned = m_items[*press_idx].pinned;
++
++    auto slots = build_slots();
++    for (auto const& slot : slots) {
++        if (slot.is_group_pill)
++            continue;
++        if (where.x < slot.frame.left || where.x > slot.frame.right)
++            continue;
++        if (m_items[slot.item_index].pinned != pinned)
++            continue;
++        move_tab(m_press_tab, slot.item_index);
++        return;
++    }
++}
++
++void TabStrip::MouseUp(BPoint)
++{
++    if (!m_press_active)
++        return;
++    bool was_dragging = m_dragging;
++    bool on_close = m_press_on_close;
++    u64 tab = m_press_tab;
++    m_press_active = false;
++    m_dragging = false;
++    m_press_on_close = false;
++    if (was_dragging || !Window())
++        return;
++    BMessage message(on_close ? kMsgCloseTab : kMsgSelectTab);
++    message.AddUInt64("tab", tab);
++    Window()->PostMessage(&message);
 +}
 +
 +}
 diff --git a/UI/Haiku/TabStrip.h b/UI/Haiku/TabStrip.h
 new file mode 100644
-index 0000000000..99b154b8bb
+index 0000000000..4d8739292f
 --- /dev/null
 +++ b/UI/Haiku/TabStrip.h
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,139 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -6164,6 +6690,7 @@ index 0000000000..99b154b8bb
 +#include <AK/Vector.h>
 +
 +#include <Bitmap.h>
++#include <InterfaceDefs.h>
 +#include <MessageRunner.h>
 +#include <View.h>
 +
@@ -6175,6 +6702,12 @@ index 0000000000..99b154b8bb
 +// TabView.cpp:92-100), a view cannot be detached (SetView(NULL) is an early return, :241), and there is no per-tab
 +// close control. Here the window owns the PageViews in a BCardLayout and the strip only owns labels, the same split
 +// WebPositive's TabManager uses (its own code is MIT-licensed and is not copied here).
++//
++// The strip owns the tab model and ordering for issue #7 tab management: drag-to-reorder, pinned tabs (compact,
++// left, no close box) and tab groups (named, coloured, collapsible). It also draws the per-tab indicators (favicon,
++// loading throbber, audio glyph), the active-tab cue and the trailing '+' new-tab button (issues #6, #7). Mouse
++// handling and the per-tab context menu are raised here; actions that need the engine are posted to the
++// BrowserWindow, which re-resolves them on the Core thread.
 +class TabStrip final : public BView {
 +public:
 +    TabStrip();
@@ -6191,11 +6724,31 @@ index 0000000000..99b154b8bb
 +    void set_audio(u64 tab_id, bool playing, bool muted);
 +    void set_theme_color(Optional<rgb_color> const&); // page theme-color tint, {} clears to the system colour
 +
++    // --- Tab management model (issue #7 P2). All window-thread, synchronous. ---
++    // Order, in display order (pinned run first), of the tab ids. Used by the window to drive Close Others /
++    // Close Tabs to the Right.
++    Vector<u64> tab_order() const;
++    bool is_pinned(u64 tab_id) const;
++    void toggle_pinned(u64 tab_id);           // moves the tab to/from the pinned run and redraws
++    void move_tab(u64 tab_id, size_t to_index); // reorder within the same pinned-ness block
++
++    // Groups: a membership set with a name, colour and collapsed flag. Returns the new group id, or -1.
++    i32 new_group_from_tab(u64 tab_id);
++    void add_tab_to_group(u64 tab_id, i32 group_id);
++    void remove_tab_from_group(u64 tab_id);
++    void set_group_name(i32 group_id, ByteString name);
++    void toggle_group_collapsed(i32 group_id);
++    i32 group_of(u64 tab_id) const;           // -1 when ungrouped
++    ByteString group_name(i32 group_id) const;
++    Vector<i32> group_ids() const;
++
 +    virtual void AttachedToWindow() override;
 +    virtual void MessageReceived(BMessage* message) override;
 +    virtual void Draw(BRect update_rect) override;
 +    virtual void FrameResized(float width, float height) override;
 +    virtual void MouseDown(BPoint where) override;
++    virtual void MouseMoved(BPoint where, uint32 code, BMessage const* drag) override;
++    virtual void MouseUp(BPoint where) override;
 +    virtual BSize MinSize() override;
 +    virtual BSize MaxSize() override;
 +    virtual BSize PreferredSize() override;
@@ -6208,26 +6761,58 @@ index 0000000000..99b154b8bb
 +        bool loading { false };
 +        bool audio_playing { false };
 +        bool audio_muted { false };
++        bool pinned { false };
++        i32 group_id { -1 };
 +    };
 +
-+    float tab_width() const;
++    struct Group {
++        i32 id { -1 };
++        ByteString name;
++        rgb_color color { 0, 0, 0, 255 };
++        bool collapsed { false };
++    };
++
++    // One drawable slot in the strip: either a single tab (by item index) or a collapsed group's pill.
++    struct Slot {
++        bool is_group_pill { false };
++        size_t item_index { 0 }; // valid when !is_group_pill
++        i32 group_id { -1 };     // valid when is_group_pill
++        BRect frame;
++    };
++
++    float tab_width_for(size_t normal_count, float reserved) const;
 +    float strip_height() const;
 +    float new_tab_button_width() const;
-+    BRect frame_for(size_t index) const;
-+    BRect favicon_box_for(BRect tab_frame) const;
-+    BRect close_box_for(BRect tab_frame) const;
++    Vector<Slot> build_slots() const;
++    Optional<size_t> item_index_of(u64 tab_id) const;
++    Group* group(i32 group_id);
++    Group const* group(i32 group_id) const;
++    void enforce_pinned_invariant();
++    BRect favicon_box_for(BRect tab_frame, bool pinned) const;
++    BRect close_box_for(BRect tab_frame, bool pinned) const;
 +    BRect audio_box_for(BRect tab_frame) const;
-+    BRect new_tab_button_frame() const;
++    BRect new_tab_button_frame(Vector<Slot> const&) const;
 +    void draw_favicon_area(BRect icon_box, Item const& item);
 +    void draw_audio_glyph(BRect box, bool muted);
 +    void update_throbber();
 +
 +    Vector<Item> m_items;
++    Vector<Group> m_groups;
 +    Optional<u64> m_selected;
++    i32 m_next_group_id { 1 };
++
 +    BMessageRunner* m_throbber { nullptr };
 +    int32 m_throb_phase { 0 };
 +    bool m_has_theme_color { false };
 +    rgb_color m_theme_color { 0, 0, 0, 255 };
++
++    // Drag-to-reorder state. A press arms it; movement past a threshold starts a drag; release finalises and, if no
++    // drag happened, the press is treated as a click (select or close-box).
++    bool m_press_active { false };
++    bool m_dragging { false };
++    BPoint m_press_point;
++    u64 m_press_tab { 0 };
++    bool m_press_on_close { false };
 +};
 +
 +}
