@@ -124,10 +124,13 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     };
     browser_process.on_new_window = [&](auto const& urls) { app->new_window(urls); };
 
-    // browser_options.urls is never empty: about:newtab by default, about:welcome prepended on first run
-    // (LibWebView/URL.cpp:292-293, Application.cpp:665-670).
-    WebView::Application::settings().set_geolocation_enabled(true);
+    // Upstream 2026.51.1 moved the bookmark/session/favicon stores out of WebView::Application into the UI; build
+    // them now that initialize() has resolved profile().paths() and before the first window opens.
+    TRY(app->create_stores());
 
+    // browser_options.urls is never empty: about:newtab by default, about:welcome prepended on first run.
+    // Geolocation no longer has a Settings::set_geolocation_enabled toggle; the engine routes to the provider
+    // installed above because Application::should_use_os_geolocation() returns false on Haiku.
     app->new_window(browser_options.urls);
 
     // Earlier crash reports stay in the CrashReportStore. Qt presents them in a widget overlay on the first tab

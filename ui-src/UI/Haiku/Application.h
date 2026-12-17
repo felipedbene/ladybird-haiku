@@ -15,6 +15,10 @@
 #include <LibURL/URL.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/ExternalURLHandler.h>
+#include <LibWebView/FaviconStore.h>
+#include <LibWebView/Forward.h>
+#include <UI/Haiku/BookmarkStore.h>
+#include <UI/Haiku/SessionStore.h>
 
 #include <OS.h>
 
@@ -71,6 +75,16 @@ public:
 
     void open_file(URL::URL const&);
 
+    // [C] The UI now owns the bookmark/session/favicon stores (upstream 2026.51.1 moved them out of
+    // WebView::Application into the UI; see UI/Qt/Application). create_stores() builds them once, after
+    // WebView::Application::initialize() has resolved profile().paths(), and must run before the first window.
+    ErrorOr<void> create_stores();
+    static BookmarkStore& bookmark_store() { return *static_cast<Application&>(the()).m_bookmark_store; }
+    // The windows and tabs each kind of window keeps for the next run (private windows keep nothing).
+    static SessionStore& session_store(WebView::IsPrivate);
+    // Bookmarks and (later) history share one favicon store; private windows get their own ephemeral one.
+    static WebView::FaviconStore& favicon_store(WebView::IsPrivate);
+
     // [C] Explicit quit (Command+Q, Deskbar "Quit", B_QUIT_REQUESTED). Asks first if downloads would be lost.
     void request_quit();
     void quit_confirmed();
@@ -92,15 +106,24 @@ private:
     virtual bool supports_private_browsing_windows() const override { return true; }
 
     virtual Optional<WebView::ViewImplementation&> active_web_view() const override;
-    virtual Vector<WebView::ViewImplementation&> active_window_web_views() const override;
-    virtual bool activate_tab_with_url(URL::URL const&) const override;
 
-    virtual Optional<WebView::ViewImplementation&> open_blank_new_tab(Web::HTML::ActivateTab) const override;
-    virtual void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab) const override;
+    // Upstream 2026.51.1 removed the WebView::Application virtuals active_window_web_views() and
+    // activate_tab_with_url(); nothing here called the Application versions (WindowModel keeps its own
+    // activate_tab_with_url), so they are dropped rather than ported.
+
+    // open_blank_new_tab / open_url_in_new_tab / open_navigation_in_new_tab each gained a trailing
+    // source-view parameter (open_blank_new_tab also a MayBePrivate) at the tag; the extra arguments default.
+    virtual Optional<WebView::ViewImplementation&> open_blank_new_tab(Web::HTML::ActivateTab, WebView::ViewImplementation const* = nullptr, MayBePrivate = MayBePrivate::Yes) const override;
+    virtual void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab, WebView::ViewImplementation const* source_view = nullptr) const override;
     virtual void open_urls_in_new_tabs(ReadonlySpan<URL::URL>) const override;
     virtual void open_url_in_new_window(URL::URL const&, WebView::IsPrivate) override;
-    virtual void open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor, Web::HTML::ActivateTab) const override;
+    virtual void open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor, Web::HTML::ActivateTab, WebView::ViewImplementation const* source_view = nullptr) const override;
     virtual void open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor, WebView::IsPrivate) override;
+
+    // Haiku has no OS location service, so the engine must route geolocation to the provider installed in
+    // main() (install_haiku_geolocation_provider), not to an OS backend. (Replaces the removed
+    // Settings::set_geolocation_enabled path.)
+    virtual bool should_use_os_geolocation() const override { return false; }
 
     virtual void display_error_dialog(StringView error_message) const override;
 
@@ -124,6 +147,16 @@ private:
     thread_id m_be_application_thread { -1 };
     sem_id m_be_application_ready { -1 };
     status_t m_be_application_status { B_NO_INIT };
+
+    // UI-owned stores (moved out of WebView::Application at upstream 2026.51.1). The persistent, SQL-backed
+    // SessionStore variant and the favicon/history SQL stores are deferred to #55 (and gated on LibDatabase on
+    // Haiku, cross-group request C1): create_stores() uses the in-memory SessionStore/FaviconStore for now.
+    // The BookmarkStore persists to Bookmarks.json independently of SQL.
+    OwnPtr<WebView::FaviconStore> m_favicon_store;
+    OwnPtr<WebView::FaviconStore> m_private_favicon_store;
+    OwnPtr<BookmarkStore> m_bookmark_store;
+    OwnPtr<SessionStore> m_session_store;
+    OwnPtr<SessionStore> m_private_session_store;
 
     OwnPtr<DownloadManager> m_download_manager;
     HashMap<u64, NonnullOwnPtr<WindowModel>> m_windows;

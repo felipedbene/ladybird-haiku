@@ -94,7 +94,9 @@ void DownloadManager::download_updated(WebView::FileDownloader::Download const& 
     download_added(download); // the window upserts by id, so an update is the same wire message as an add
 }
 
-void DownloadManager::download_removed(u64 id)
+// FileDownloaderObserver::download_removed gained an IsPrivate argument at the tag. The on-disk Downloads window
+// upserts/removes by id regardless of privacy, so the row is dropped either way.
+void DownloadManager::download_removed(u64 id, WebView::IsPrivate)
 {
     if (!m_window.IsValid())
         return;
