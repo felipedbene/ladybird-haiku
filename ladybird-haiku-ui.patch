@@ -123,10 +123,10 @@ index 605ee37..82ea00d 100644
  endif()
 diff --git a/UI/Haiku/Application.cpp b/UI/Haiku/Application.cpp
 new file mode 100644
-index 0000000000..204e832714
+index 00000000000..274253f1e7a
 --- /dev/null
 +++ b/UI/Haiku/Application.cpp
-@@ -0,0 +1,485 @@
+@@ -0,0 +1,513 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -138,7 +138,9 @@ index 0000000000..204e832714
 +#include <LibWebView/FileDownloader.h>
 +#include <LibWebView/ProcessManager.h>
 +#include <LibWebView/SessionStore.h>
++#include <LibWebView/Options.h>
 +#include <UI/Haiku/Application.h>
++#include <UI/Haiku/DevToolsMessages.h>
 +#include <UI/Haiku/Messages.h>
 +#include <UI/Haiku/Tab.h>
 +#include <UI/Haiku/WebViewBridge.h>
@@ -530,6 +532,32 @@ index 0000000000..204e832714
 +    alert->Go(nullptr);
 +}
 +
++void Application::on_devtools_enabled() const
++{
++    WebView::Application::on_devtools_enabled(); // keep the base behavior (updates the toggle action's label)
++    notify_devtools_state(true);
++}
++
++void Application::on_devtools_disabled() const
++{
++    WebView::Application::on_devtools_disabled();
++    notify_devtools_state(false);
++}
++
++// Tell the active window the DevTools server just started or stopped, so it can show the loopback address. The
++// server binds 127.0.0.1 only (LibDevTools/DevToolsServer.cpp), so the address is always on this machine.
++void Application::notify_devtools_state(bool enabled) const
++{
++    auto* window = active_window_if_any();
++    if (window == nullptr)
++        return;
++    BMessage status(kMsgDevToolsStatus);
++    status.AddBool("enabled", enabled);
++    if (enabled)
++        status.AddInt32("port", static_cast<int32>(browser_options().devtools_port.value_or(WebView::default_devtools_port)));
++    window->send_to_window(status);
++}
++
 +// Haiku has one system clipboard; there is no X11-style selection buffer.
 +bool Application::supports_clipboard_type(ClipboardType type) const
 +{
@@ -614,10 +642,10 @@ index 0000000000..204e832714
 +}
 diff --git a/UI/Haiku/Application.h b/UI/Haiku/Application.h
 new file mode 100644
-index 0000000..ffc942c
+index 00000000000..b689f2c910b
 --- /dev/null
 +++ b/UI/Haiku/Application.h
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,116 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -708,6 +736,12 @@ index 0000000..ffc942c
 +
 +    virtual void display_error_dialog(StringView error_message) const override;
 +
++    // DevTools server state (issue #7). The base calls these when the Firefox DevTools server actually starts or
++    // stops; this front end forwards the new state and its loopback address to the active window for a dialog.
++    virtual void on_devtools_enabled() const override;
++    virtual void on_devtools_disabled() const override;
++    void notify_devtools_state(bool enabled) const;
++
 +    virtual bool supports_clipboard_type(ClipboardType) const override;
 +    virtual Utf16String clipboard_text(ClipboardType) const override;
 +    virtual void set_clipboard_text(String, ClipboardType) override;
@@ -730,10 +764,10 @@ index 0000000..ffc942c
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..6008a2b287
+index 00000000000..00d5d155e30
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,748 @@
+@@ -0,0 +1,863 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -741,10 +775,13 @@ index 0000000000..6008a2b287
 + */
 +
 +#include <LibWebView/Application.h>
++#include <LibWebView/Options.h>
 +#include <LibWebCommon/Page/ViewportIsFullscreen.h>
 +#include <UI/Haiku/Application.h>
 +#include <UI/Haiku/BrowserWindow.h>
++#include <UI/Haiku/ConsoleWindow.h>
 +#include <UI/Haiku/CrashOverlay.h>
++#include <UI/Haiku/DevToolsMessages.h>
 +#include <UI/Haiku/Dialogs.h>
 +#include <UI/Haiku/Messages.h>
 +#include <UI/Haiku/PageView.h>
@@ -752,8 +789,10 @@ index 0000000000..6008a2b287
 +#include <UI/Haiku/TabStrip.h>
 +#include <UI/Haiku/WindowModel.h>
 +
++#include <AK/ByteString.h>
 +#include <AK/Vector.h>
 +
++#include <Alert.h>
 +#include <AppDefs.h>
 +#include <Button.h>
 +#include <CardLayout.h>
@@ -900,6 +939,10 @@ index 0000000000..6008a2b287
 +BrowserWindow::~BrowserWindow()
 +{
 +    clear_file_picker();
++    // The console window is hidden, never quit, on a user close; destroy it for real with the window that owns it.
++    if (m_console_window != nullptr && m_console_window->Lock())
++        m_console_window->Quit(); // Quit() deletes the window and releases the lock
++    m_console_window = nullptr;
 +}
 +
 +void BrowserWindow::clear_file_picker()
@@ -987,6 +1030,8 @@ index 0000000000..6008a2b287
 +    }
 +    if (activate_window)
 +        Activate(true);
++    // The console shows one tab at a time; switching tabs clears it and retitles it for the now-current tab.
++    reset_console_to_current_tab();
 +}
 +
 +void BrowserWindow::set_location_text(ByteString const& url)
@@ -1211,6 +1256,50 @@ index 0000000000..6008a2b287
 +    } else if (state.crash_overlay != nullptr && !state.crash_overlay->IsHidden()) {
 +        state.crash_overlay->Hide();
 +    }
++}
++
++// Create the console on first use, or raise it if it was hidden. It is a sibling window on its own looper; the
++// BrowserWindow drives it entirely through BMessages, so no BView is touched across threads.
++void BrowserWindow::show_console_window()
++{
++    if (m_console_window == nullptr) {
++        BRect frame = Frame();
++        frame.OffsetBy(48, 48);
++        frame.right = frame.left + 640;
++        frame.bottom = frame.top + 420;
++        m_console_window = new ConsoleWindow(frame, BMessenger(this));
++        m_console_window->Show(); // starts the looper and shows the window
++    } else if (m_console_window->Lock()) {
++        if (m_console_window->IsHidden())
++            m_console_window->Show();
++        m_console_window->Activate(true);
++        m_console_window->Unlock();
++    }
++    reset_console_to_current_tab();
++}
++
++void BrowserWindow::reset_console_to_current_tab()
++{
++    if (m_console_window == nullptr)
++        return;
++    BMessage reset(kMsgConsoleReset);
++    if (m_current_tab_id.has_value()) {
++        if (auto it = m_tabs.find(*m_current_tab_id); it != m_tabs.end())
++            reset.AddString("title", it->value.url.characters());
++    }
++    BMessenger(m_console_window).SendMessage(&reset);
++}
++
++void BrowserWindow::forward_to_console(int32 kind, char const* level, char const* text)
++{
++    if (m_console_window == nullptr)
++        return;
++    BMessage append(kMsgConsoleAppend);
++    append.AddInt32("kind", kind);
++    if (level != nullptr)
++        append.AddString("level", level);
++    append.AddString("text", text != nullptr ? text : "");
++    BMessenger(m_console_window).SendMessage(&append);
 +}
 +
 +void BrowserWindow::MessageReceived(BMessage* message)
@@ -1458,6 +1547,66 @@ index 0000000000..6008a2b287
 +        post_to_current_tab([input = input.release_value()](Tab& tab) { tab.navigate_from_user_input(input); });
 +        return;
 +    }
++
++    // ---- DevTools / view-source / console (issue #7) ----
++    case kMsgCmdViewSource:
++        // The engine highlights the source and opens it in a new tab itself; the chrome only asks.
++        post_to_current_tab([](Tab& tab) { tab.view_source(); });
++        return;
++    case kMsgCmdToggleDevTools: {
++        // Enabling/disabling the Firefox DevTools server is an application-wide, Core-thread operation. The new
++        // state (and its loopback address) is reported back by the on_devtools_enabled/disabled hooks; only the
++        // error path is reported from here.
++        auto model_id = m_model_id;
++        Application::post_to_core([model_id] {
++            if (auto result = WebView::Application::the().toggle_devtools_enabled(); result.is_error()) {
++                if (auto* model = Application::the().window_model(model_id)) {
++                    BMessage status(kMsgDevToolsStatus);
++                    status.AddString("error", ByteString::formatted("{}", result.error()).characters());
++                    model->send_to_window(status);
++                }
++            }
++        });
++        return;
++    }
++    case kMsgCmdShowConsole:
++        show_console_window();
++        return;
++    case kMsgDevToolsStatus: {
++        char const* error = nullptr;
++        ByteString body;
++        if (message->FindString("error", &error) == B_OK && error != nullptr && error[0] != '\0') {
++            body = ByteString::formatted("Could not start the DevTools server: {}", error);
++        } else if (message->GetBool("enabled", false)) {
++            body = ByteString::formatted(
++                "DevTools server listening on 127.0.0.1:{}.\n\nAttach a Firefox about:debugging client to this "
++                "address. The server binds to loopback only and is not reachable from other machines.",
++                message->GetInt32("port", 0));
++        } else {
++            body = "DevTools server stopped.";
++        }
++        // Go(nullptr) runs the alert on its own looper and deletes it; the window thread never blocks.
++        auto* alert = new BAlert("DevTools", body.characters(), "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_INFO_ALERT);
++        alert->Go(nullptr);
++        return;
++    }
++    case kMsgConsoleMessage:
++        if (is_current)
++            forward_to_console(0, message->GetString("level", "log"), message->GetString("text", ""));
++        return;
++    case kMsgConsoleResult:
++        if (is_current)
++            forward_to_console(1, nullptr, message->GetString("text", ""));
++        return;
++    case kMsgConsoleInput: {
++        auto const* text = message->GetString("text", "");
++        auto input = String::from_utf8(StringView { text, strlen(text) });
++        if (input.is_error() || input.value().is_empty())
++            return;
++        post_to_current_tab([input = input.release_value()](Tab& tab) { tab.js_console_input(input); });
++        return;
++    }
++
 +    default:
 +        BWindow::MessageReceived(message);
 +    }
@@ -1484,10 +1633,10 @@ index 0000000000..6008a2b287
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000000..a15d621f71
+index 00000000000..0b5b2bd30fd
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,119 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1515,6 +1664,7 @@ index 0000000000..a15d621f71
 +
 +namespace Ladybird {
 +
++class ConsoleWindow;
 +class CrashOverlay;
 +class PageView;
 +class Tab;
@@ -1563,6 +1713,11 @@ index 0000000000..a15d621f71
 +    void exit_fullscreen(u64 tab_id);
 +    void update_crash_overlay(TabState&);
 +
++    // DevTools / console track (issue #7).
++    void show_console_window();                  // Command+Option+J: create-or-raise this window's console
++    void reset_console_to_current_tab();         // clear the console and retitle it for the active tab
++    void forward_to_console(int32 kind, char const* level, char const* text); // append one line if the console exists
++
 +    u64 m_model_id { 0 };
 +    Optional<u64> m_current_tab_id;
 +    HashMap<u64, TabState> m_tabs;
@@ -1592,16 +1747,21 @@ index 0000000000..a15d621f71
 +    u64 m_file_picker_id { 0 };
 +
 +    HashMap<u64, BMessenger> m_open_color_pickers; // color picker id -> its panel
++
++    // The one JavaScript console for this window (issue #7). Created on first Command+Option+J and kept for the
++    // window's life (closing it only hides it); torn down in the destructor. Shows the active tab's output only.
++    ConsoleWindow* m_console_window { nullptr };
++
 +    bool m_may_quit { false };
 +};
 +
 +}
 diff --git a/UI/Haiku/CMakeLists.txt b/UI/Haiku/CMakeLists.txt
 new file mode 100644
-index 0000000000..f44302fb5e
+index 00000000000..aff2850f386
 --- /dev/null
 +++ b/UI/Haiku/CMakeLists.txt
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,52 @@
 +# Native Haiku (DeBeOS) chrome for Ladybird.
 +#
 +# Threading model, which every file here follows (see Application.h):
@@ -1613,6 +1773,7 @@ index 0000000000..f44302fb5e
 +target_sources(ladybird PRIVATE
 +    Application.cpp
 +    BrowserWindow.cpp
++    ConsoleWindow.cpp
 +    CrashOverlay.cpp
 +    Dialogs.cpp
 +    GeolocationProviderHaiku.cpp
@@ -3085,26 +3246,30 @@ index 0000000..c5a21e5
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000000..fab3b9f2ae
+index 00000000000..e301302cbb6
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,631 @@
+@@ -0,0 +1,723 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
 + * SPDX-License-Identifier: BSD-2-Clause
 + */
 +
++#include <AK/JsonValue.h>
 +#include <AK/StringBuilder.h>
 +#include <LibCore/EventLoop.h>
++#include <LibJS/ConsoleLogLevel.h>
 +#include <LibWebCommon/HTML/FileFilter.h>
 +#include <LibWebCommon/HTML/SelectedFile.h>
++#include <LibWebCommon/WebView/ConsoleOutput.h>
 +#include <LibWebView/Application.h>
 +#include <LibWebView/Menu.h>
 +#include <LibWebCommon/HTML/ColorPickerUpdateState.h>
 +#include <LibWebView/URL.h>
 +#include <LibWebView/Utilities.h>
 +#include <UI/Haiku/Application.h>
++#include <UI/Haiku/DevToolsMessages.h>
 +#include <UI/Haiku/Messages.h>
 +#include <UI/Haiku/Tab.h>
 +#include <UI/Haiku/WindowModel.h>
@@ -3112,6 +3277,32 @@ index 0000000000..fab3b9f2ae
 +#include <Message.h>
 +
 +namespace Ladybird {
++
++namespace {
++
++// Lower-case severity label for the console window. Mirrors the console spec's "levels" (LibJS/ConsoleLogLevel.h).
++static char const* console_level_name(JS::ConsoleLogLevel level)
++{
++    switch (level) {
++    case JS::ConsoleLogLevel::Debug:
++        return "debug";
++    case JS::ConsoleLogLevel::Info:
++    case JS::ConsoleLogLevel::Dir:
++    case JS::ConsoleLogLevel::DirXML:
++        return "info";
++    case JS::ConsoleLogLevel::Warn:
++        return "warn";
++    case JS::ConsoleLogLevel::Error:
++    case JS::ConsoleLogLevel::Assert:
++        return "error";
++    case JS::ConsoleLogLevel::Trace:
++        return "trace";
++    default:
++        return "log";
++    }
++}
++
++}
 +
 +// Per-view back/forward actions report their enabled state inline, on the thread that changed it -- the Core
 +// thread (LibWebView/Menu.cpp:43-51). The observer only republishes; it never touches a BView.
@@ -3252,6 +3443,50 @@ index 0000000000..fab3b9f2ae
 +        discard_pending_dialog_after_crash();
 +    };
 +    m_view->on_crash_overlay_state_change = [this](bool active) { publish_crash_state(active); };
++
++    // Console output (issue #7). Every document gets a console client that forwards its output here on the Core
++    // thread (WebContent PageClient::initialize_js_console / did_output_js_console_message). Flatten each entry to
++    // a level + text string the console window can show without touching a LibWebView type, and forward it.
++    m_view->on_console_message = [this](WebView::ConsoleOutput output) {
++        StringBuilder text;
++        char const* level = "log";
++        output.output.visit(
++            [&](WebView::ConsoleLog const& log) {
++                level = console_level_name(log.level);
++                bool first = true;
++                for (auto const& argument : log.arguments) {
++                    if (!first)
++                        text.append(' ');
++                    first = false;
++                    if (argument.is_string()) {
++                        text.append(argument.as_string().bytes_as_string_view());
++                    } else {
++                        auto serialized = argument.serialized();
++                        text.append(serialized.bytes_as_string_view());
++                    }
++                }
++            },
++            [&](WebView::ConsoleError const& error) {
++                level = "error";
++                text.appendff("{}: {}", error.name, error.message);
++            },
++            [&](WebView::ConsoleTrace const& trace) {
++                level = "trace";
++                text.append(trace.label.bytes_as_string_view());
++            });
++        BMessage message(kMsgConsoleMessage);
++        message.AddString("level", level);
++        message.AddString("text", text.to_byte_string().characters());
++        send(message);
++    };
++
++    // The result of a line typed at the console prompt (js_console_input). WebContent evaluates it and returns the
++    // serialized value here; forward it to the window, which shows it under the active tab's console.
++    m_view->on_received_js_console_result = [this](JsonValue result) {
++        BMessage message(kMsgConsoleResult);
++        message.AddString("text", result.serialized().to_byte_string().characters());
++        send(message);
++    };
 +}
 +
 +WebView::Menu& Tab::context_menu_for(ContextMenuKind kind)
@@ -3501,6 +3736,24 @@ index 0000000000..fab3b9f2ae
 +        m_view->reload();
 +}
 +
++// View Source (issue #7, Command+U). The chrome only asks; WebContent syntax-highlights the active document's
++// source and the engine opens the result in a new tab itself (ConnectionFromClient::get_source ->
++// WebContentPage::did_get_highlighted_source -> Application::open_blank_new_tab()->load_html()). Matches how the
++// upstream "View Source" action is wired (LibWebView/Application.cpp: view_source_action -> view->get_source()).
++void Tab::view_source()
++{
++    VERIFY(Application::is_core_thread());
++    m_view->get_source();
++}
++
++// A line typed at the console prompt. It runs in the top-level document's console REPL; the serialized result
++// returns through on_received_js_console_result (wired in install_view_callbacks).
++void Tab::js_console_input(String const& source)
++{
++    VERIFY(Application::is_core_thread());
++    m_view->js_console_input(source);
++}
++
 +void Tab::request_close()
 +{
 +    m_suppress_dialogs_until_navigation = true;
@@ -3722,10 +3975,10 @@ index 0000000000..fab3b9f2ae
 +}
 diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
 new file mode 100644
-index 0000000000..71fb83ab2c
+index 00000000000..d11b04bdd08
 --- /dev/null
 +++ b/UI/Haiku/Tab.h
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,124 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -3774,6 +4027,12 @@ index 0000000000..71fb83ab2c
 +    void go_forward();
 +    void reload_or_stop();
 +    void request_close();                       // Qt Tab.cpp:1691-1711
++
++    // Issue #7 DevTools/console track. view_source() asks WebContent for the highlighted page source; the engine
++    // opens it in a new tab itself (WebContentPage::did_get_highlighted_source -> Application::open_blank_new_tab).
++    // js_console_input() runs one line at the page's console REPL; its result returns through on_received_js_console_result.
++    void view_source();
++    void js_console_input(String const&);
 +
 +    // Replies from the window's dialogs. Stale ids (a dialog dismissed meanwhile) are ignored.
 +    void alert_closed(u64 dialog_id);
@@ -5252,5 +5511,281 @@ index 0000000000..f75875c77a
 +};
 +
 +void install_haiku_geolocation_provider();
++
++}
+diff --git a/Libraries/LibDevTools/DevToolsServer.cpp b/Libraries/LibDevTools/DevToolsServer.cpp
+index b42bdaef502..92a9589732e 100644
+--- a/Libraries/LibDevTools/DevToolsServer.cpp
++++ b/Libraries/LibDevTools/DevToolsServer.cpp
+@@ -25,7 +25,10 @@ static u64 s_server_count = 0;
+ 
+ ErrorOr<NonnullOwnPtr<DevToolsServer>> DevToolsServer::create(DevToolsDelegate& delegate, u16 port)
+ {
+-    auto address = IPv4Address::from_string("0.0.0.0"sv).release_value();
++    // builder-security (DeBeOS #7): the DevTools server must never be reachable off this machine, so it binds
++    // the IPv4 loopback instead of all interfaces. A Firefox about:debugging client on this host (or over an
++    // explicit SSH tunnel) still attaches; nothing on the network can.
++    auto address = IPv4Address::from_string("127.0.0.1"sv).release_value();
+ 
+     auto server = TRY(Core::TCPServer::try_create());
+     TRY(server->listen(address, port, Core::TCPServer::AllowAddressReuse::Yes));
+diff --git a/UI/Haiku/ConsoleWindow.cpp b/UI/Haiku/ConsoleWindow.cpp
+new file mode 100644
+index 00000000000..8bcfde7c798
+--- /dev/null
++++ b/UI/Haiku/ConsoleWindow.cpp
+@@ -0,0 +1,164 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/ConsoleWindow.h>
++#include <UI/Haiku/DevToolsMessages.h>
++
++#include <AK/StringView.h>
++
++#include <InterfaceDefs.h>
++#include <LayoutBuilder.h>
++#include <MessageFilter.h>
++#include <ScrollView.h>
++#include <String.h>
++#include <TextControl.h>
++#include <TextView.h>
++
++#include <string.h>
++
++namespace Ladybird {
++
++namespace {
++
++// BTextControl Invokes unreliably for a prompt (its Enter does nothing when the text is unchanged since focus,
++// src/kits/interface/TextInput.cpp:99-103), so -- as the location field does in BrowserWindow -- a key filter on
++// the prompt's text view turns Enter into an explicit submit message to the console looper.
++class PromptKeyFilter final : public BMessageFilter {
++public:
++    explicit PromptKeyFilter(BLooper* window)
++        : BMessageFilter(B_ANY_DELIVERY, B_ANY_SOURCE, B_KEY_DOWN)
++        , m_window(window)
++    {
++    }
++
++    virtual filter_result Filter(BMessage* message, BHandler**) override
++    {
++        char const* bytes = nullptr;
++        if (message->FindString("bytes", &bytes) != B_OK || bytes == nullptr || bytes[0] == '\0' || bytes[1] != '\0')
++            return B_DISPATCH_MESSAGE;
++        if (bytes[0] == B_ENTER) {
++            m_window->PostMessage(kMsgConsoleSubmit);
++            return B_SKIP_MESSAGE;
++        }
++        return B_DISPATCH_MESSAGE;
++    }
++
++private:
++    BLooper* m_window { nullptr };
++};
++
++// Colour each line by severity so the proof screenshot reads at a glance; default text otherwise.
++rgb_color color_for(char const* level, int32 kind)
++{
++    if (kind == 1) // evaluated-expression result
++        return make_color(40, 120, 40);
++    if (kind == 2) // echoed prompt input
++        return make_color(110, 110, 110);
++    StringView l { level, level ? strlen(level) : 0 };
++    if (l == "error"sv)
++        return make_color(190, 30, 30);
++    if (l == "warn"sv)
++        return make_color(170, 110, 0);
++    if (l == "info"sv)
++        return make_color(30, 80, 170);
++    return make_color(20, 20, 20);
++}
++
++}
++
++ConsoleWindow::ConsoleWindow(BRect frame, BMessenger owner)
++    : BWindow(frame, "Console", B_TITLED_WINDOW, B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS)
++    , m_owner(owner)
++{
++    m_log = new BTextView("log");
++    m_log->MakeEditable(false);
++    m_log->SetStylable(true);
++    m_log->SetWordWrap(true);
++
++    auto* scroll = new BScrollView("log scroll", m_log, 0, false, true);
++
++    m_input = new BTextControl("prompt", ">", "", nullptr);
++    m_input->SetMessage(nullptr);
++    m_input->TextView()->AddFilter(new PromptKeyFilter(this));
++
++    BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
++        .Add(scroll, 1.0f)
++        .AddGroup(B_HORIZONTAL, B_USE_SMALL_SPACING)
++            .SetInsets(B_USE_SMALL_SPACING, B_USE_SMALL_SPACING, B_USE_SMALL_SPACING, B_USE_SMALL_SPACING)
++            .Add(m_input, 1.0f)
++        .End();
++}
++
++ConsoleWindow::~ConsoleWindow() = default;
++
++void ConsoleWindow::submit_input()
++{
++    BString text = m_input->Text();
++    if (text.Length() == 0)
++        return;
++    append_line(nullptr, text.String(), 2); // echo the input locally
++
++    BMessage input(kMsgConsoleInput);
++    input.AddString("text", text.String());
++    m_owner.SendMessage(&input);
++
++    m_input->SetText("");
++}
++
++void ConsoleWindow::append_line(char const* level, char const* text, int32 kind)
++{
++    if (text == nullptr)
++        text = "";
++
++    BString line;
++    if (kind == 2)
++        line << "> " << text << "\n";
++    else if (kind == 1)
++        line << "< " << text << "\n";
++    else if (level != nullptr && level[0] != '\0')
++        line << "[" << level << "] " << text << "\n";
++    else
++        line << text << "\n";
++
++    int32 start = m_log->TextLength();
++    m_log->Insert(m_log->TextLength(), line.String(), line.Length());
++    rgb_color color = color_for(level, kind);
++    m_log->SetFontAndColor(start, m_log->TextLength(), nullptr, 0, &color);
++    m_log->ScrollToOffset(m_log->TextLength());
++}
++
++void ConsoleWindow::MessageReceived(BMessage* message)
++{
++    switch (message->what) {
++    case kMsgConsoleSubmit:
++        submit_input();
++        return;
++    case kMsgConsoleAppend:
++        append_line(message->GetString("level", ""), message->GetString("text", ""), message->GetInt32("kind", 0));
++        return;
++    case kMsgConsoleReset: {
++        m_log->SetText("");
++        BString title("Console");
++        if (auto const* subtitle = message->GetString("title", ""); subtitle != nullptr && subtitle[0] != '\0')
++            title << " \xE2\x80\x94 " << subtitle; // em dash
++        SetTitle(title.String());
++        return;
++    }
++    default:
++        BWindow::MessageReceived(message);
++    }
++}
++
++// The browser window owns this console for its whole life; closing it from the title bar only hides it so the
++// owning window's pointer stays valid. The BrowserWindow tears it down for real with Quit() in its destructor.
++bool ConsoleWindow::QuitRequested()
++{
++    if (!IsHidden())
++        Hide();
++    return false;
++}
++
++}
+diff --git a/UI/Haiku/ConsoleWindow.h b/UI/Haiku/ConsoleWindow.h
+new file mode 100644
+index 00000000000..c71bbb2422d
+--- /dev/null
++++ b/UI/Haiku/ConsoleWindow.h
+@@ -0,0 +1,42 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <Messenger.h>
++#include <Window.h>
++
++class BTextControl;
++class BTextView;
++
++namespace Ladybird {
++
++// The JavaScript console for one browser window (issue #7, Command+Option+J). Like every chrome window it runs on
++// its own BLooper thread and touches only BViews: it shows the active tab's console output (log / info / warn /
++// error / trace, forwarded from the Core thread by the BrowserWindow) and offers a prompt whose input is posted
++// back to the BrowserWindow, which runs it in the page and posts the result here. It never holds a LibWebView
++// object; everything crosses as a BMessage.
++//
++// Lifetime: the BrowserWindow owns exactly one ConsoleWindow for its whole life. Closing it from its title bar
++// only hides it (QuitRequested returns false); the BrowserWindow destroys it for real with Quit().
++class ConsoleWindow final : public BWindow {
++public:
++    ConsoleWindow(BRect frame, BMessenger owner);
++    virtual ~ConsoleWindow() override;
++
++    virtual void MessageReceived(BMessage*) override;
++    virtual bool QuitRequested() override;
++
++private:
++    void submit_input();
++    void append_line(char const* level, char const* text, int32 kind);
++
++    BMessenger m_owner; // the BrowserWindow that runs script in the page and forwards console output
++    BTextView* m_log { nullptr };
++    BTextControl* m_input { nullptr };
++};
++
++}
+diff --git a/UI/Haiku/DevToolsMessages.h b/UI/Haiku/DevToolsMessages.h
+new file mode 100644
+index 00000000000..a67e17af86b
+--- /dev/null
++++ b/UI/Haiku/DevToolsMessages.h
+@@ -0,0 +1,36 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <UI/Haiku/Messages.h>
++
++namespace Ladybird {
++
++// Private BMessage codes for the DevTools / view-source / console track (issue #7). Every code here uses this
++// track's namespace byte 'Y' (four_cc('l', 'b', 'Y', ...)) so it cannot collide with another feature's codes.
++// The shared kMsgCmdViewSource / kMsgCmdToggleDevTools / kMsgCmdShowConsole commands live in Messages.h; these
++// are the follow-up messages this feature exchanges between the Core thread, the BrowserWindow and its console.
++enum : uint32 {
++    // Core (Tab) -> BrowserWindow
++    kMsgConsoleMessage = four_cc('l', 'b', 'Y', 'm'), // "tab" u64, "level" string, "text" string
++    kMsgConsoleResult = four_cc('l', 'b', 'Y', 'r'),  // "tab" u64, "text" string (evaluated-expression result)
++
++    // Core (Application) -> BrowserWindow
++    kMsgDevToolsStatus = four_cc('l', 'b', 'Y', 'd'), // "enabled" bool + "port" int32, or "error" string
++
++    // BrowserWindow -> ConsoleWindow
++    kMsgConsoleAppend = four_cc('l', 'b', 'Y', 'a'),  // "kind" int32 (0 log, 1 result, 2 input echo), "level"/"text" strings
++    kMsgConsoleReset = four_cc('l', 'b', 'Y', 'x'),   // "title" string: clear the log and set the subtitle to a tab's URL
++
++    // ConsoleWindow -> BrowserWindow
++    kMsgConsoleInput = four_cc('l', 'b', 'Y', 'i'),   // "text" string: a line typed at the console prompt
++
++    // ConsoleWindow-internal (the prompt's Enter filter -> the console looper)
++    kMsgConsoleSubmit = four_cc('l', 'b', 'Y', 's'),  // no fields; read the prompt field and submit it
++};
 +
 +}
