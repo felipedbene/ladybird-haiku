@@ -730,10 +730,10 @@ index 0000000..ffc942c
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..cecaf7b23c
+index 0000000000..c11bd5d93d
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,946 @@
+@@ -0,0 +1,972 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -757,6 +757,7 @@ index 0000000000..cecaf7b23c
 +#include <Alert.h>
 +#include <AppDefs.h>
 +#include <Application.h>
++#include <Bitmap.h>
 +#include <Button.h>
 +#include <CardLayout.h>
 +#include <Entry.h>
@@ -775,6 +776,7 @@ index 0000000000..cecaf7b23c
 +#include <StringView.h>
 +#include <TextControl.h>
 +#include <TextView.h>
++#include <TypeConstants.h>
 +
 +namespace Ladybird {
 +
@@ -835,17 +837,16 @@ index 0000000000..cecaf7b23c
 +    m_back_button = new BButton("back", "Back", new BMessage(kMsgBack));
 +    m_forward_button = new BButton("forward", "Forward", new BMessage(kMsgForward));
 +    m_reload_button = new BButton("reload", "Reload", new BMessage(kMsgReloadOrStop));
-+    m_new_tab_button = new BButton("new tab", "+", new BMessage(kMsgNewTab));
 +    // Keyboard navigation cycles between the page and the location field only, as in every mainstream browser:
 +    // Tab out of the page reaches the URL. Left navigable, Tab from the page landed on the Back button (measured:
 +    // Tab, typed URL, Enter -- and Enter pressed Back). Each button has a shortcut instead (Command+[Shift+]Left/
 +    // Right, Command+R, Command+T). Cleared before SetEnabled(), which only restores B_NAVIGABLE when it removed it
 +    // (src/kits/interface/Control.cpp:351-364).
-+    for (auto* button : { m_back_button, m_forward_button, m_reload_button, m_new_tab_button })
++    for (auto* button : { m_back_button, m_forward_button, m_reload_button })
 +        button->SetFlags(button->Flags() & ~B_NAVIGABLE);
 +    m_back_button->SetEnabled(false);
 +    m_forward_button->SetEnabled(false);
-+    for (auto* button : { m_back_button, m_forward_button, m_new_tab_button })
++    for (auto* button : { m_back_button, m_forward_button })
 +        button->SetExplicitMaxSize(BSize(button->PreferredSize().width, B_SIZE_UNSET));
 +
 +    m_location = new BTextControl("location", nullptr, "", nullptr);
@@ -875,7 +876,6 @@ index 0000000000..cecaf7b23c
 +            .Add(m_reload_button)
 +            .Add(m_location, 10.0f)
 +            .Add(m_zoom_indicator)
-+            .Add(m_new_tab_button)
 +        .End();
 +
 +    BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
@@ -1423,9 +1423,35 @@ index 0000000000..cecaf7b23c
 +    case kMsgTabLoading:
 +        if (auto it = m_tabs.find(tab_id); it != m_tabs.end()) {
 +            it->value.loading = message->GetBool("loading", false);
++            m_tab_strip->set_loading(tab_id, it->value.loading);
 +            if (is_current)
 +                apply_current_tab_state();
 +        }
++        return;
++    case kMsgTabFavicon:
++        if (m_tabs.contains(tab_id)) {
++            if (message->GetBool("has", false)) {
++                int32 w = message->GetInt32("w", 0);
++                int32 h = message->GetInt32("h", 0);
++                void const* data = nullptr;
++                ssize_t length = 0;
++                if (w > 0 && h > 0 && message->FindData("bits", B_RAW_TYPE, &data, &length) == B_OK
++                    && length >= static_cast<ssize_t>(w) * h * 4) {
++                    auto* bitmap = new BBitmap(BRect(0, 0, w - 1, h - 1), B_RGBA32);
++                    bitmap->SetBits(data, static_cast<int32>(w) * h * 4, 0, B_RGBA32);
++                    m_tab_strip->set_favicon(tab_id, bitmap);
++                }
++            } else {
++                m_tab_strip->set_favicon(tab_id, nullptr);
++            }
++        }
++        return;
++    case kMsgTabAudio:
++        if (m_tabs.contains(tab_id))
++            m_tab_strip->set_audio(tab_id, message->GetBool("playing", false), message->GetBool("muted", false));
++        return;
++    case kMsgToggleTabMute:
++        post_to_tab(tab_id, [](Tab& tab) { tab.toggle_mute(); });
 +        return;
 +    case kMsgTabCrash:
 +        if (auto it = m_tabs.find(tab_id); it != m_tabs.end()) {
@@ -1682,10 +1708,10 @@ index 0000000000..cecaf7b23c
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000000..984ebd0717
+index 0000000000..af49097cd4
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,120 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1781,7 +1807,6 @@ index 0000000000..984ebd0717
 +    BButton* m_back_button { nullptr };
 +    BButton* m_forward_button { nullptr };
 +    BButton* m_reload_button { nullptr };
-+    BButton* m_new_tab_button { nullptr };
 +    BStringView* m_zoom_indicator { nullptr };
 +    BTextControl* m_location { nullptr };
 +    BString m_last_location_text; // what set_location_text() last put in the field; anything else is the user's
@@ -2591,10 +2616,10 @@ index 0000000..0da057d
 
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 0000000000..cea53ef4a1
+index 0000000000..eed6f0d9da
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,118 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2704,6 +2729,12 @@ index 0000000000..cea53ef4a1
 +    kMsgCmdNewPrivateWindow = four_cc('l', 'b', 'm', 'I'),
 +    kMsgCmdSiteInfo = four_cc('l', 'b', 'm', 'i'),
 +    kMsgCmdAbout = four_cc('l', 'b', 'm', 'A'),
++
++    // Tab strip indicators (issue #7) and the tab strip new-tab button (issue #6). Namespace byte 'Z'.
++    kMsgTabFavicon = four_cc('l', 'b', 'Z', 'f'),    // "tab" u64, "has" bool; when has: "w"/"h" int32, "bits" raw BGRA32
++    kMsgTabAudio = four_cc('l', 'b', 'Z', 'a'),      // "tab" u64, "playing" bool, "muted" bool
++    kMsgToggleTabMute = four_cc('l', 'b', 'Z', 'm'), // "tab" u64 (tab strip speaker glyph)
++    kMsgTabStripThrob = four_cc('l', 'b', 'Z', 't'), // TabStrip-internal: spinner animation pulse
 +};
 +
 +}
@@ -3296,10 +3327,10 @@ index 0000000..c5a21e5
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000000..fab3b9f2ae
+index 0000000000..295ce2384b
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,631 @@
+@@ -0,0 +1,699 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -3308,6 +3339,7 @@ index 0000000000..fab3b9f2ae
 +
 +#include <AK/StringBuilder.h>
 +#include <LibCore/EventLoop.h>
++#include <LibGfx/Bitmap.h>
 +#include <LibWebCommon/HTML/FileFilter.h>
 +#include <LibWebCommon/HTML/SelectedFile.h>
 +#include <LibWebView/Application.h>
@@ -3321,6 +3353,7 @@ index 0000000000..fab3b9f2ae
 +#include <UI/Haiku/WindowModel.h>
 +
 +#include <Message.h>
++#include <TypeConstants.h>
 +
 +namespace Ladybird {
 +
@@ -3368,6 +3401,10 @@ index 0000000000..fab3b9f2ae
 +    m_view->on_title_change = [this](Utf16String const&) { publish_title(); };
 +    m_view->on_url_change = [this](URL::URL const&) { publish_url(); publish_title(); };
 +    m_view->on_loading_state_change = [this](bool) { publish_loading_state(); };
++    // Tab strip indicators (issue #7): favicon and audio play state. on_favicon_change hands an empty Optional
++    // when the page has no icon (clear it); on_audio_play_state_changed fires when audio starts or stops.
++    m_view->on_favicon_change = [this](Optional<Gfx::Bitmap const&> favicon) { publish_favicon(favicon); };
++    m_view->on_audio_play_state_changed = [this](Web::HTML::AudioPlayState) { publish_audio_state(); };
 +    m_view->on_load_start = [this] { m_suppress_dialogs_until_navigation = false; };
 +    m_view->on_activate_tab = [this] { m_model.activate_tab(m_id); };
 +    m_view->on_close = [this] { m_model.definitely_close_tab(m_id); }; // window.close() (Qt Tab.cpp:798-800)
@@ -3643,6 +3680,68 @@ index 0000000000..fab3b9f2ae
 +    BMessage message(kMsgTabLoading);
 +    message.AddBool("loading", m_view->is_loading());
 +    send(message);
++}
++
++// The favicon is a window-thread (BView) concern, so its pixels travel as plain data: normalized to BGRA (Haiku
++// B_RGBA32 byte order) row by row into a tight buffer the window turns into a BBitmap. Favicons are tiny, so the
++// per-pixel copy is cheap. An empty Optional clears the tab's icon.
++void Tab::publish_favicon(Optional<Gfx::Bitmap const&> favicon)
++{
++    BMessage message(kMsgTabFavicon);
++    if (!favicon.has_value()) {
++        message.AddBool("has", false);
++        send(message);
++        return;
++    }
++    auto const& bitmap = favicon.value();
++    auto width = bitmap.width();
++    auto height = bitmap.height();
++    if (width <= 0 || height <= 0) {
++        message.AddBool("has", false);
++        send(message);
++        return;
++    }
++    auto row_bytes = static_cast<size_t>(width) * 4;
++    Vector<u8> buffer;
++    buffer.resize(row_bytes * static_cast<size_t>(height));
++    bool swap_rb = bitmap.format() == Gfx::BitmapFormat::RGBA8888 || bitmap.format() == Gfx::BitmapFormat::RGBx8888;
++    for (int y = 0; y < height; ++y) {
++        auto const* src = bitmap.scanline_u8(y);
++        auto* dst = buffer.data() + static_cast<size_t>(y) * row_bytes;
++        for (int x = 0; x < width; ++x) {
++            if (swap_rb) {
++                dst[x * 4 + 0] = src[x * 4 + 2];
++                dst[x * 4 + 1] = src[x * 4 + 1];
++                dst[x * 4 + 2] = src[x * 4 + 0];
++            } else {
++                dst[x * 4 + 0] = src[x * 4 + 0];
++                dst[x * 4 + 1] = src[x * 4 + 1];
++                dst[x * 4 + 2] = src[x * 4 + 2];
++            }
++            dst[x * 4 + 3] = src[x * 4 + 3];
++        }
++    }
++    message.AddBool("has", true);
++    message.AddInt32("w", width);
++    message.AddInt32("h", height);
++    message.AddData("bits", B_RAW_TYPE, buffer.data(), buffer.size());
++    send(message);
++}
++
++// The audio indicator: whether the page is currently audible, and whether it is muted. The tab strip shows a
++// speaker glyph when either holds and toggles mute on a click (toggle_mute()).
++void Tab::publish_audio_state()
++{
++    BMessage message(kMsgTabAudio);
++    message.AddBool("playing", m_view->audio_play_state() == Web::HTML::AudioPlayState::Playing);
++    message.AddBool("muted", m_view->page_mute_state() == Web::HTML::MuteState::Muted);
++    send(message);
++}
++
++void Tab::toggle_mute()
++{
++    m_view->toggle_page_mute_state();
++    publish_audio_state();
 +}
 +
 +// The crash screen is a window-side overlay (CrashOverlay); the Core side only forwards the state and, when the
@@ -3933,10 +4032,10 @@ index 0000000000..fab3b9f2ae
 +}
 diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
 new file mode 100644
-index 0000000000..71fb83ab2c
+index 0000000000..3d9f8288dc
 --- /dev/null
 +++ b/UI/Haiku/Tab.h
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,125 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -3947,8 +4046,10 @@ index 0000000000..71fb83ab2c
 +
 +#include <AK/ByteString.h>
 +#include <AK/NonnullOwnPtr.h>
++#include <AK/Optional.h>
 +#include <AK/String.h>
 +#include <AK/Vector.h>
++#include <LibGfx/Forward.h>
 +#include <LibWebCommon/Forward.h>
 +#include <LibWebView/Forward.h>
 +#include <UI/Haiku/WebViewBridge.h>
@@ -4003,6 +4104,9 @@ index 0000000000..71fb83ab2c
 +    // Title, URL, back/forward and loading state, sent when the tab becomes the window's current tab.
 +    void publish_chrome_state();
 +
++    // Toggle the page's mute state from the tab strip speaker glyph; republishes the audio indicator.
++    void toggle_mute();
++
 +    // Activate the index-th action (pre-order) of one of the engine's context menus, from a BPopUpMenu selection.
 +    void activate_context_menu_action(ContextMenuKind, i32 index);
 +
@@ -4026,6 +4130,8 @@ index 0000000000..71fb83ab2c
 +    void publish_url();
 +    void publish_navigation_state();
 +    void publish_loading_state();
++    void publish_favicon(Optional<Gfx::Bitmap const&>);
++    void publish_audio_state();
 +    void publish_crash_state(bool active);
 +    void discard_pending_dialog_after_crash();
 +    void show_dialog(DialogType, Utf16String const& message, Utf16String const& default_text = {});
@@ -4057,10 +4163,10 @@ index 0000000000..71fb83ab2c
 +}
 diff --git a/UI/Haiku/TabStrip.cpp b/UI/Haiku/TabStrip.cpp
 new file mode 100644
-index 0000000..2b86f12
+index 0000000000..a98c2f4810
 --- /dev/null
 +++ b/UI/Haiku/TabStrip.cpp
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,385 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -4073,15 +4179,44 @@ index 0000000..2b86f12
 +#include <String.h>
 +#include <Window.h>
 +
++#include <math.h>
++
 +namespace Ladybird {
 +
 +static constexpr float maximum_tab_width = 220;
 +static constexpr float close_box_size = 12;
++static constexpr float favicon_size = 16;
++static constexpr float audio_glyph_size = 14;
++static constexpr float new_tab_button_size = 30;
++static constexpr bigtime_t throbber_interval = 90000; // 90 ms per spinner step
 +
 +TabStrip::TabStrip()
 +    : BView("tab strip", B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE | B_FRAME_EVENTS)
 +{
 +    SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
++}
++
++TabStrip::~TabStrip()
++{
++    delete m_throbber;
++    for (auto& item : m_items)
++        delete item.favicon;
++}
++
++void TabStrip::AttachedToWindow()
++{
++    BView::AttachedToWindow();
++    update_throbber();
++}
++
++void TabStrip::MessageReceived(BMessage* message)
++{
++    if (message->what == kMsgTabStripThrob) {
++        ++m_throb_phase;
++        Invalidate();
++        return;
++    }
++    BView::MessageReceived(message);
 +}
 +
 +float TabStrip::strip_height() const
@@ -4095,11 +4230,17 @@ index 0000000..2b86f12
 +BSize TabStrip::MaxSize() { return BSize(B_SIZE_UNLIMITED, strip_height()); }
 +BSize TabStrip::PreferredSize() { return BSize(400, strip_height()); }
 +
++float TabStrip::new_tab_button_width() const
++{
++    return new_tab_button_size;
++}
++
 +float TabStrip::tab_width() const
 +{
 +    if (m_items.is_empty())
 +        return maximum_tab_width;
-+    return min(maximum_tab_width, Bounds().Width() / static_cast<float>(m_items.size()));
++    auto available = max(0.0f, Bounds().Width() - new_tab_button_width());
++    return min(maximum_tab_width, available / static_cast<float>(m_items.size()));
 +}
 +
 +BRect TabStrip::frame_for(size_t index) const
@@ -4109,10 +4250,33 @@ index 0000000..2b86f12
 +    return BRect(left, 0, floorf(left + width) - 1, Bounds().bottom);
 +}
 +
++BRect TabStrip::favicon_box_for(BRect tab_frame) const
++{
++    auto top = floorf((tab_frame.Height() - favicon_size) / 2);
++    return BRect(tab_frame.left + 7, top, tab_frame.left + 7 + favicon_size, top + favicon_size);
++}
++
 +BRect TabStrip::close_box_for(BRect tab_frame) const
 +{
 +    auto top = floorf((tab_frame.Height() - close_box_size) / 2);
 +    return BRect(tab_frame.right - close_box_size - 6, top, tab_frame.right - 6, top + close_box_size);
++}
++
++// The speaker glyph, when shown, sits just left of the close box.
++BRect TabStrip::audio_box_for(BRect tab_frame) const
++{
++    auto top = floorf((tab_frame.Height() - audio_glyph_size) / 2);
++    auto right = tab_frame.right - close_box_size - 6 - 8;
++    return BRect(right - audio_glyph_size, top, right, top + audio_glyph_size);
++}
++
++// The new-tab button sits at the end of the strip, just past the last tab, so '+' lives in the
++// tab strip rather than the toolbar (issue #6, finding 4).
++BRect TabStrip::new_tab_button_frame() const
++{
++    auto left = floorf(m_items.size() * tab_width());
++    auto right = min(left + new_tab_button_width(), Bounds().right);
++    return BRect(left, 0, right, Bounds().bottom);
 +}
 +
 +void TabStrip::add_tab(u64 tab_id)
@@ -4123,9 +4287,15 @@ index 0000000..2b86f12
 +
 +void TabStrip::remove_tab(u64 tab_id)
 +{
-+    m_items.remove_all_matching([tab_id](auto const& item) { return item.tab_id == tab_id; });
++    m_items.remove_all_matching([tab_id](auto const& item) {
++        if (item.tab_id != tab_id)
++            return false;
++        delete item.favicon;
++        return true;
++    });
 +    if (m_selected == tab_id)
 +        m_selected = {};
++    update_throbber();
 +    Invalidate();
 +}
 +
@@ -4146,6 +4316,135 @@ index 0000000..2b86f12
 +    Invalidate();
 +}
 +
++void TabStrip::set_favicon(u64 tab_id, BBitmap* favicon)
++{
++    for (auto& item : m_items) {
++        if (item.tab_id != tab_id)
++            continue;
++        if (item.favicon != favicon) {
++            delete item.favicon;
++            item.favicon = favicon;
++        }
++        Invalidate();
++        return;
++    }
++    // No such tab (it closed before the favicon arrived): do not leak the bitmap.
++    delete favicon;
++}
++
++void TabStrip::set_loading(u64 tab_id, bool loading)
++{
++    for (auto& item : m_items) {
++        if (item.tab_id == tab_id) {
++            item.loading = loading;
++            break;
++        }
++    }
++    update_throbber();
++    Invalidate();
++}
++
++void TabStrip::set_audio(u64 tab_id, bool playing, bool muted)
++{
++    for (auto& item : m_items) {
++        if (item.tab_id == tab_id) {
++            item.audio_playing = playing;
++            item.audio_muted = muted;
++            Invalidate();
++            return;
++        }
++    }
++}
++
++// One repeating pulse drives every loading tab's spinner; it runs only while at least one tab is
++// loading, so an idle strip costs nothing.
++void TabStrip::update_throbber()
++{
++    bool any_loading = false;
++    for (auto const& item : m_items) {
++        if (item.loading) {
++            any_loading = true;
++            break;
++        }
++    }
++    if (any_loading && m_throbber == nullptr && Window() != nullptr) {
++        BMessage pulse(kMsgTabStripThrob);
++        m_throbber = new BMessageRunner(BMessenger(this), &pulse, throbber_interval);
++    } else if (!any_loading && m_throbber != nullptr) {
++        delete m_throbber;
++        m_throbber = nullptr;
++        m_throb_phase = 0;
++    }
++}
++
++// The favicon slot: a spinning throbber while the tab loads, otherwise the page's favicon, otherwise a
++// neutral placeholder so the label column always starts at a stable x.
++void TabStrip::draw_favicon_area(BRect icon_box, Item const& item)
++{
++    if (item.loading) {
++        auto base = ui_color(B_PANEL_BACKGROUND_COLOR);
++        auto cx = icon_box.left + icon_box.Width() / 2;
++        auto cy = icon_box.top + icon_box.Height() / 2;
++        float radius = favicon_size / 2 - 1;
++        int lead = m_throb_phase % 8;
++        PushState();
++        SetPenSize(2);
++        for (int s = 0; s < 8; ++s) {
++            float angle = static_cast<float>(s) * static_cast<float>(M_PI) / 4.0f;
++            int age = ((lead - s) + 8) % 8;                 // 0 = lead (darkest/brightest spoke)
++            float tint = 1.9f - static_cast<float>(age) * 0.12f;
++            if (tint < 1.05f)
++                tint = 1.05f;
++            SetHighColor(tint_color(base, tint));
++            BPoint inner(cx + cosf(angle) * radius * 0.4f, cy + sinf(angle) * radius * 0.4f);
++            BPoint outer(cx + cosf(angle) * radius, cy + sinf(angle) * radius);
++            StrokeLine(inner, outer);
++        }
++        PopState();
++        return;
++    }
++    if (item.favicon != nullptr) {
++        PushState();
++        SetDrawingMode(B_OP_ALPHA);
++        SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_OVERLAY);
++        DrawBitmap(item.favicon, item.favicon->Bounds(), icon_box);
++        PopState();
++        return;
++    }
++    auto base = ui_color(B_PANEL_BACKGROUND_COLOR);
++    SetHighColor(tint_color(base, B_DARKEN_2_TINT));
++    StrokeRect(icon_box.InsetByCopy(2, 2));
++}
++
++// A small speaker drawn from primitives (no font dependency): a cone, plus sound waves when audible or a
++// diagonal slash when muted.
++void TabStrip::draw_audio_glyph(BRect box, bool muted)
++{
++    auto base = ui_color(B_PANEL_BACKGROUND_COLOR);
++    PushState();
++    SetHighColor(tint_color(base, B_DARKEN_4_TINT));
++    float h = box.Height();
++    float bx = box.left;
++    float by = box.top;
++    // A speaker built from a body rect and a taller cone-mouth rect, with straight sound waves (or a
++    // diagonal slash when muted). Composed only of rects and lines so it renders identically on screen
++    // and in replayed remote-desktop captures, which do not paint polygons or arcs.
++    BRect body(bx, by + h * 0.34f, bx + h * 0.30f, by + h * 0.66f);
++    FillRect(body);
++    BRect mouth(body.right, by + h * 0.18f, body.right + h * 0.20f, by + h * 0.82f);
++    FillRect(mouth);
++    if (muted) {
++        SetPenSize(2);
++        StrokeLine(BPoint(box.left, box.top), BPoint(box.right, box.bottom));
++    } else {
++        SetPenSize(1);
++        float wx = mouth.right + 3;
++        StrokeLine(BPoint(wx, by + h * 0.34f), BPoint(wx, by + h * 0.66f));
++        StrokeLine(BPoint(wx + 3, by + h * 0.26f), BPoint(wx + 3, by + h * 0.74f));
++    }
++    PopState();
++}
++
 +void TabStrip::FrameResized(float width, float height)
 +{
 +    BView::FrameResized(width, height);
@@ -4163,20 +4462,43 @@ index 0000000..2b86f12
 +        auto frame = frame_for(i);
 +        auto selected = m_selected == item.tab_id;
 +
++        auto body = frame.InsetByCopy(1, 2);
 +        SetHighColor(selected ? ui_color(B_DOCUMENT_BACKGROUND_COLOR) : tint_color(base, B_DARKEN_1_TINT));
-+        FillRect(frame.InsetByCopy(1, 2));
++        FillRect(body);
 +        SetHighColor(tint_color(base, B_DARKEN_3_TINT));
-+        StrokeRect(frame.InsetByCopy(1, 2));
++        StrokeRect(body);
++
++        // Active-tab cue (issue #6, finding 3): the selected tab keeps the document background and carries a
++        // solid accent bar along its top edge, so the active tab is unmistakable. It always names the page shown
++        // below, because select() is driven only by WindowModel::activate_tab (the same signal that swaps the card).
++        if (selected) {
++            SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
++            FillRect(BRect(body.left, body.top, body.right, body.top + 2));
++        }
++
++        auto icon_box = favicon_box_for(frame);
++        draw_favicon_area(icon_box, item);
 +
 +        auto close_box = close_box_for(frame);
++        bool show_audio = item.audio_playing || item.audio_muted;
++        float text_right = close_box.left - 6;
++        if (show_audio) {
++            auto audio_box = audio_box_for(frame);
++            draw_audio_glyph(audio_box, item.audio_muted);
++            text_right = audio_box.left - 4;
++        }
++
++        float text_left = icon_box.right + 6;
++        float label_width = text_right - text_left;
++        if (label_width < 0)
++            label_width = 0;
 +        BString label { item.label.characters() };
-+        auto label_width = close_box.left - frame.left - 14;
 +        TruncateString(&label, B_TRUNCATE_END, label_width);
 +        font_height metrics;
 +        GetFontHeight(&metrics);
 +        SetHighColor(selected ? ui_color(B_DOCUMENT_TEXT_COLOR) : ui_color(B_PANEL_TEXT_COLOR));
 +        SetLowColor(selected ? ui_color(B_DOCUMENT_BACKGROUND_COLOR) : tint_color(base, B_DARKEN_1_TINT));
-+        DrawString(label.String(), BPoint(frame.left + 8, floorf((frame.Height() + metrics.ascent - metrics.descent) / 2)));
++        DrawString(label.String(), BPoint(text_left, floorf((frame.Height() + metrics.ascent - metrics.descent) / 2)));
 +
 +        // The close glyph: a drawn cross, so it does not depend on a font having U+00D7.
 +        SetHighColor(tint_color(base, B_DARKEN_4_TINT));
@@ -4184,18 +4506,46 @@ index 0000000..2b86f12
 +        StrokeLine(cross.LeftTop(), cross.RightBottom());
 +        StrokeLine(cross.LeftBottom(), cross.RightTop());
 +    }
++
++    // The new-tab button at the end of the strip (issue #6, finding 4): a bordered box with a drawn '+'.
++    auto button = new_tab_button_frame();
++    auto button_body = button.InsetByCopy(2, 3);
++    SetHighColor(tint_color(base, B_LIGHTEN_1_TINT));
++    FillRect(button_body);
++    SetHighColor(tint_color(base, B_DARKEN_2_TINT));
++    StrokeRect(button_body);
++    SetHighColor(ui_color(B_PANEL_TEXT_COLOR));
++    SetPenSize(2);
++    auto cx = floorf(button_body.left + button_body.Width() / 2);
++    auto cy = floorf(button_body.top + button_body.Height() / 2);
++    StrokeLine(BPoint(cx - 4, cy), BPoint(cx + 4, cy));
++    StrokeLine(BPoint(cx, cy - 4), BPoint(cx, cy + 4));
++    SetPenSize(1);
 +}
 +
 +void TabStrip::MouseDown(BPoint where)
 +{
 +    if (!Window())
 +        return;
++    // New-tab button at the end of the strip (issue #6, finding 4).
++    if (new_tab_button_frame().Contains(where)) {
++        Window()->PostMessage(kMsgNewTab);
++        return;
++    }
 +    for (size_t i = 0; i < m_items.size(); ++i) {
 +        auto frame = frame_for(i);
 +        if (!frame.Contains(where))
 +            continue;
++        auto const& item = m_items[i];
++        // The speaker glyph toggles that tab's mute state (issue #7).
++        if ((item.audio_playing || item.audio_muted) && audio_box_for(frame).Contains(where)) {
++            BMessage mute(kMsgToggleTabMute);
++            mute.AddUInt64("tab", item.tab_id);
++            Window()->PostMessage(&mute);
++            return;
++        }
 +        BMessage message(close_box_for(frame).Contains(where) ? kMsgCloseTab : kMsgSelectTab);
-+        message.AddUInt64("tab", m_items[i].tab_id);
++        message.AddUInt64("tab", item.tab_id);
 +        Window()->PostMessage(&message);
 +        return;
 +    }
@@ -4204,10 +4554,10 @@ index 0000000..2b86f12
 +}
 diff --git a/UI/Haiku/TabStrip.h b/UI/Haiku/TabStrip.h
 new file mode 100644
-index 0000000..e96bbb8
+index 0000000000..352f4a0440
 --- /dev/null
 +++ b/UI/Haiku/TabStrip.h
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,77 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -4220,6 +4570,8 @@ index 0000000..e96bbb8
 +#include <AK/Optional.h>
 +#include <AK/Vector.h>
 +
++#include <Bitmap.h>
++#include <MessageRunner.h>
 +#include <View.h>
 +
 +namespace Ladybird {
@@ -4234,11 +4586,19 @@ index 0000000..e96bbb8
 +public:
 +    TabStrip();
 +
++    virtual ~TabStrip() override;
++
 +    void add_tab(u64 tab_id);
 +    void remove_tab(u64 tab_id);
 +    void set_label(u64 tab_id, ByteString label);
 +    void select(u64 tab_id);
++    // Per-tab indicators (issue #7). set_favicon adopts the bitmap; nullptr clears it.
++    void set_favicon(u64 tab_id, BBitmap* favicon);
++    void set_loading(u64 tab_id, bool loading);
++    void set_audio(u64 tab_id, bool playing, bool muted);
 +
++    virtual void AttachedToWindow() override;
++    virtual void MessageReceived(BMessage* message) override;
 +    virtual void Draw(BRect update_rect) override;
 +    virtual void FrameResized(float width, float height) override;
 +    virtual void MouseDown(BPoint where) override;
@@ -4250,15 +4610,28 @@ index 0000000..e96bbb8
 +    struct Item {
 +        u64 tab_id { 0 };
 +        ByteString label;
++        BBitmap* favicon { nullptr }; // owned; deleted in remove_tab/set_favicon/destructor
++        bool loading { false };
++        bool audio_playing { false };
++        bool audio_muted { false };
 +    };
 +
 +    float tab_width() const;
 +    float strip_height() const;
++    float new_tab_button_width() const;
 +    BRect frame_for(size_t index) const;
++    BRect favicon_box_for(BRect tab_frame) const;
 +    BRect close_box_for(BRect tab_frame) const;
++    BRect audio_box_for(BRect tab_frame) const;
++    BRect new_tab_button_frame() const;
++    void draw_favicon_area(BRect icon_box, Item const& item);
++    void draw_audio_glyph(BRect box, bool muted);
++    void update_throbber();
 +
 +    Vector<Item> m_items;
 +    Optional<u64> m_selected;
++    BMessageRunner* m_throbber { nullptr };
++    int32 m_throb_phase { 0 };
 +};
 +
 +}
