@@ -1,38 +1,77 @@
 Haiku arm64 support for the upstream Rust LibWasm engine (Step 5, #47).
 
 Upstream bc27e72565 replaced the C++ Cranelift Wasm engine with a Rust engine.
-Its memory32 out-of-bounds traps are produced by a SIGSEGV/SIGBUS handler that
-turns a fault in the guard region into a Wasm trap -- the bytecode interpreter
-relies on this, not only the optimizing JIT (Store::create() always calls
-install_fault_handler()).
+This patch carries the Haiku arm64 changes the new engine needs, on top of
+recipe/patches/ladybird-haiku.patch. All three hunks are in files owned by
+upstream's Rust engine, not the port's CMakeLists.
 
-Libraries/LibWasm/Engine/src/runtime/interpreter.rs defines instruction_pointer()
-with cfg arms only for linux/macos x {x86_64, aarch64}. On haiku+aarch64 no arm
-matches, so the function has no body and libwasm_engine fails to compile
-(E0425). Add the Haiku arm. The libc crate exposes no ucontext_t for *-haiku, so
-the arm mirrors the kernel headers: struct vregs (headers/posix/arch/arm64/
-signal.h) and ucontext_t (headers/posix/signal.h: uc_link, uc_sigmask, uc_stack,
-uc_mcontext). The arm64 resume address is elr -- the same field the retired C++
-CraneliftBridge Haiku hunk used. Field order/types are taken from the headers so
-the compiler derives the offsets; verified on hrev59996 that uc_mcontext sits at
-offset 48 and vregs.elr at 256.
+Libraries/LibWasm/Engine/src/runtime/interpreter.rs
+  1. CPU-feature gate. check_cpu_features() uses is_aarch64_feature_detected!,
+     which has no HWCAP/getaux channel on Haiku and reports the optional LSE and
+     RDM extensions absent, so the engine aborts at startup ("needs CPU features
+     this machine lacks: rdm") -- this would block wasm, js and WebContent, not
+     just tests. The DeBeOS arm64 builder targets Graviton (Neoverse: NEON, LSE,
+     RDM) and the port runs only there, so the Haiku arm trusts the build target.
+  2. Fault-to-trap handler. The engine's memory32 out-of-bounds traps come from a
+     SIGSEGV/SIGBUS handler that turns a guard-region fault into a Wasm trap; the
+     bytecode interpreter relies on it (Store::create always installs it), not
+     only the optimizing JIT. instruction_pointer() had cfg arms only for
+     linux/macos, so on haiku+aarch64 the function had no body and libwasm_engine
+     failed to compile (E0425). The libc crate also exposes no ucontext_t for
+     *-haiku, so the Haiku arm mirrors the kernel headers: struct vregs
+     (headers/posix/arch/arm64/signal.h) and ucontext_t (headers/posix/signal.h:
+     uc_link, uc_sigmask, uc_stack, uc_mcontext). The arm64 resume address is elr
+     -- the same field the retired C++ CraneliftBridge Haiku hunk used. Field
+     order/types come from the headers so the compiler derives the offsets;
+     verified on hrev59996 that uc_mcontext sits at offset 48 and vregs.elr at 256.
 
-The Wasm optimizing JIT stays off on Haiku (the enable cfg in jit.rs excludes
-haiku+aarch64), so jit::redirect_fault keeps its existing non-linux/macos
-catch-all (returns false) and needs no arm; all Wasm runs on the interpreter.
+Libraries/LibWasm/JIT/tests/harness/mod.rs
+  3. Test harness fault_registers() had the same libc::ucontext_t / cfg-arm gap,
+     which broke the libwasm_jit execution tests' compile on Haiku. The Haiku arm
+     reads elr and x[0] by their measured offsets from the raw context; the
+     ucontext_t cast in handle_fault is skipped on Haiku. With it the libwasm_jit
+     suite (codegen + execution + fault recovery) builds and passes on Haiku,
+     which also shows the Wasm JIT could run here, though its runtime enable cfg
+     in jit.rs still excludes haiku+aarch64, so all Wasm runs on the interpreter.
 
-This patch applies on top of recipe/patches/ladybird-haiku.patch.
+Verified on lbcu-jit-1 (c9g.8xlarge, Haiku hrev59996, rustc nightly 2026-10-12):
+libwasm_engine, libwasm_jit and libjs_jit test suites all pass; in particular
+fault_stress::out_of_bounds_accesses_trap_while_memories_come_and_go proves OOB
+accesses trap, not crash.
 
 Refs #47
 ---
- .../LibWasm/Engine/src/runtime/interpreter.rs      | 43 ++++++++++++++++++++++
- 1 file changed, 43 insertions(+)
+ .../LibWasm/Engine/src/runtime/interpreter.rs      | 52 ++++++++++++++++++++++
+ Libraries/LibWasm/JIT/tests/harness/mod.rs         | 12 ++++++
+ 2 files changed, 64 insertions(+)
 
 diff --git a/Libraries/LibWasm/Engine/src/runtime/interpreter.rs b/Libraries/LibWasm/Engine/src/runtime/interpreter.rs
-index 437d65fc284..2a01270c43b 100644
+index 437d65fc284..90463e286c5 100644
 --- a/Libraries/LibWasm/Engine/src/runtime/interpreter.rs
 +++ b/Libraries/LibWasm/Engine/src/runtime/interpreter.rs
-@@ -208,6 +208,49 @@ mod fault {
+@@ -134,11 +134,20 @@ fn missing_jit_cpu_features() -> Vec<&'static str> {
+     missing_cpu_features!("ssse3", "sse4.1", "sse4.2", "popcnt")
+ }
+ 
+-#[cfg(target_arch = "aarch64")]
++#[cfg(all(target_arch = "aarch64", not(target_os = "haiku")))]
+ fn missing_interpreter_cpu_features() -> Vec<&'static str> {
+     missing_cpu_features!("neon", "lse", "rdm")
+ }
+ 
++// Haiku has no HWCAP/getaux CPU-feature channel, so is_aarch64_feature_detected!
++// reports the optional LSE and RDM extensions absent and the engine would refuse
++// to start. The DeBeOS arm64 builder targets Graviton (Neoverse), which has
++// NEON, LSE and RDM, and the port runs only there, so trust the build target.
++#[cfg(all(target_arch = "aarch64", target_os = "haiku"))]
++fn missing_interpreter_cpu_features() -> Vec<&'static str> {
++    Vec::new()
++}
++
+ #[cfg(target_arch = "aarch64")]
+ fn missing_jit_cpu_features() -> Vec<&'static str> {
+     missing_interpreter_cpu_features()
+@@ -208,6 +217,49 @@ mod fault {
          }
      }
  
@@ -82,3 +121,28 @@ index 437d65fc284..2a01270c43b 100644
      unsafe fn forward(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
          unsafe {
              let previous = if signal == libc::SIGSEGV {
+diff --git a/Libraries/LibWasm/JIT/tests/harness/mod.rs b/Libraries/LibWasm/JIT/tests/harness/mod.rs
+index 23782423611..732aa92af86 100644
+--- a/Libraries/LibWasm/JIT/tests/harness/mod.rs
++++ b/Libraries/LibWasm/JIT/tests/harness/mod.rs
+@@ -552,8 +552,20 @@ unsafe fn fault_registers(context: *mut libc::ucontext_t) -> (*mut u64, *mut u64
+     }
+ }
+ 
++#[cfg(all(target_arch = "aarch64", target_os = "haiku"))]
++unsafe fn fault_registers(context: *mut libc::c_void) -> (*mut u64, *mut u64) {
++    // libc has no ucontext_t for *-haiku. ucontext_t.uc_mcontext (struct vregs)
++    // starts at offset 48; within it x[0] is at 0 and elr (the resume address)
++    // at 256 (measured on hrev59996). Return (&elr, &x[0]).
++    unsafe {
++        let mcontext = context.cast::<u8>().add(48);
++        (mcontext.add(256).cast::<u64>(), mcontext.cast::<u64>())
++    }
++}
++
+ extern "C" fn handle_fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+     unsafe {
++        #[cfg(not(all(target_arch = "aarch64", target_os = "haiku")))]
+         let context = context.cast::<libc::ucontext_t>();
+         let (pc_register, code_register) = fault_registers(context);
+         let pc = *pc_register;

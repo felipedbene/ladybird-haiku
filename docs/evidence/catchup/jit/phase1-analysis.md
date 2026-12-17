@@ -174,5 +174,31 @@ Div-by-zero: `i32.div_s` by zero is a software check in the interpreter (no plat
 dependency), so it traps on Haiku the same as everywhere; proven end-to-end by
 `check-wasm-jit.sh` against `bin/wasm` in Phase 2.
 
-JS JIT state: determined from the `libjs_jit` / `libwasm_jit` compiler-crate test
-suites on Haiku arm64 — see evidence 03.
+### JIT compiler crates on Haiku arm64 (evidence 03)
+
+- `libwasm_jit` (the Wasm optimizing compiler): library + all test binaries pass
+  (lib 76; cannot_block, decode, frame_loads, interrupt_checks 9, osr 2,
+  select_compare, shift_counts, shuffles, struct_supertype_access,
+  legacy_catch_throws, tail_call_ref_loop, tail_calls; 0 failures). These compile
+  Wasm to aarch64 and execute it, exercising executable memory, W^X and icache
+  flush. The execution-test harness needed one Haiku arm (hunk 3 of the patch:
+  `fault_registers` reading `elr`/`x[0]`); with it, fault recovery works too. So
+  the Wasm optimizing JIT is capable on Haiku arm64, even though jit.rs keeps it
+  off at runtime (all Wasm runs on the interpreter).
+- `libjs_jit` (the LibJS optimizing compiler): 265/265 pass, unmodified. Its
+  aarch64 backend (fARM64), register allocation and codegen all work on Haiku.
+
+### JS JIT state verdict
+
+ON (Phase 1 evidence; confirm end-to-end in Phase 2). The LibJS JIT compiler crate
+passes fully on Haiku arm64, and the LibJS runtime's executable-memory path
+(`Libraries/LibJS/Rust/src/jit/executable_memory.rs`, §5) uses the generic
+`mprotect` W^X + `__clear_cache` route that is Haiku-compatible and needs no patch.
+Nothing in Phase 1 argues for shipping it off. The end-to-end confirmation
+(`ENABLE_JS_JIT=ON`, then `bin/js` tiering up and running JS) is the
+`check-wasm-jit.sh` JS smoke test in Phase 2; a runtime-integration failure there
+flips the verdict to OFF with the root cause filed.
+
+Recording this verdict in `recipe/README.md` belongs to the group that retires the
+obsolete "WASM Cranelift JIT" section there; `recipe/README.md` is outside this
+group's file ownership (see the exact request in the report).
