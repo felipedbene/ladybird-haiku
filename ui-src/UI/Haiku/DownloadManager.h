@@ -54,7 +54,7 @@ public:
     // FileDownloaderObserver [C]
     virtual void download_added(WebView::FileDownloader::Download const&) override;
     virtual void download_updated(WebView::FileDownloader::Download const&) override;
-    virtual void download_removed(u64) override;
+    virtual void download_removed(u64, WebView::IsPrivate) override;
 
 private:
     void send_snapshot();

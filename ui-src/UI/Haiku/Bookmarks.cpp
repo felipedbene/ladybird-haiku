@@ -13,8 +13,9 @@
 #include <LibURL/Parser.h>
 #include <LibURL/URL.h>
 #include <LibWebView/Application.h>
-#include <LibWebView/BookmarkStore.h>
 #include <LibWebView/Settings.h>
+#include <UI/Haiku/Application.h>
+#include <UI/Haiku/BookmarkStore.h>
 
 #include <Message.h>
 #include <String.h>
@@ -62,7 +63,7 @@ void serialize_entries_into(BMessage& message, AK::Vector<BookmarkEntry> const& 
     }
 }
 
-// ---- Core side [C]: over LibWebView's single BookmarkStore. ----
+// ---- Core side [C]: over the UI-owned BookmarkStore (Application::bookmark_store()). ----
 
 namespace {
 
@@ -86,7 +87,7 @@ Optional<String> optional_title(BString const& title)
     return utf8.release_value();
 }
 
-void serialize_items(BMessage& message, ReadonlySpan<WebView::BookmarkItem> items, int32 depth)
+void serialize_items(BMessage& message, ReadonlySpan<BookmarkItem> items, int32 depth)
 {
     for (auto const& item : items) {
         message.AddString("id", to_bstring(item.id.bytes_as_string_view()));
@@ -112,7 +113,7 @@ void serialize_items(BMessage& message, ReadonlySpan<WebView::BookmarkItem> item
 
 void serialize_bookmarks_into(BMessage& message)
 {
-    serialize_items(message, WebView::Application::bookmark_store().root_items(), 0);
+    serialize_items(message, Application::bookmark_store().root_items(), 0);
     message.AddBool("bar_visible", WebView::Application::settings().appearance().show_bookmarks_bar);
 }
 
@@ -121,7 +122,7 @@ void bookmark_add(BString url, BString title)
     auto parsed = URL::Parser::basic_parse(to_stringview(url));
     if (!parsed.has_value())
         return;
-    WebView::Application::bookmark_store().add_bookmark(parsed.release_value(), optional_title(title), {});
+    Application::bookmark_store().add_bookmark(parsed.release_value(), optional_title(title), {});
 }
 
 void bookmark_edit(BString id, BString url, BString title)
@@ -129,12 +130,13 @@ void bookmark_edit(BString id, BString url, BString title)
     auto parsed = URL::Parser::basic_parse(to_stringview(url));
     if (!parsed.has_value())
         return;
-    WebView::Application::bookmark_store().edit_bookmark(to_stringview(id), parsed.release_value(), optional_title(title));
+    // edit_bookmark gained a required favicon_hash parameter at the tag; pass {} to keep the existing favicon.
+    Application::bookmark_store().edit_bookmark(to_stringview(id), parsed.release_value(), optional_title(title), {});
 }
 
 void bookmark_remove(BString id)
 {
-    WebView::Application::bookmark_store().remove_item(to_stringview(id));
+    Application::bookmark_store().remove_item(to_stringview(id));
 }
 
 void set_bookmarks_bar_visible(bool visible)

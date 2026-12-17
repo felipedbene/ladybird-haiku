@@ -7,11 +7,15 @@
 #include <LibCore/EventLoop.h>
 #include <LibCore/Process.h>
 #include <LibCore/System.h>
+#include <AK/LexicalPath.h>
 #include <LibWebView/BrowsingSession.h>
+#include <LibWebView/FaviconStore.h>
 #include <LibWebView/FileDownloader.h>
+#include <LibWebView/Profile.h>
 #include <LibWebView/ProcessManager.h>
 #include <LibWebView/ExternalURLHandler.h>
-#include <LibWebView/SessionStore.h>
+#include <UI/Haiku/BookmarkStore.h>
+#include <UI/Haiku/SessionStore.h>
 #include <UI/Haiku/DownloadManager.h>
 #include <LibWebView/Options.h>
 #include <UI/Haiku/Application.h>
@@ -124,6 +128,43 @@ bool Application::post_to_core(Function<void()> function)
     // Must be the loop *object*: the free Core::deferred_invoke targets the calling thread's loop (EventLoop.cpp:148-150).
     s_core_loop->deferred_invoke(move(function));
     return true;
+}
+
+ErrorOr<void> Application::create_stores()
+{
+    VERIFY(is_core_thread());
+    // WebView::Application::initialize() has already resolved profile().paths() and created settings() (it still
+    // does both without a Hub at the tag -- Libraries/LibWebView/Application.cpp create_profile()/m_settings).
+    //
+    // In-memory FaviconStore and SessionStore for now: the SQL-backed variants need LibDatabase on Haiku arm64
+    // (cross-group request C1) and the full persistent session restore is #55. The BookmarkStore still persists
+    // to Bookmarks.json on disk, so the #7 bookmarks flows (including relaunch persistence) keep working.
+    m_favicon_store = WebView::FaviconStore::create();
+    auto bookmarks_path = LexicalPath::join(profile().paths().config, "Bookmarks.json"sv).string();
+    m_bookmark_store = make<BookmarkStore>(BookmarkStore::create(bookmarks_path, *m_favicon_store));
+    m_session_store = SessionStore::create();
+    return {};
+}
+
+SessionStore& Application::session_store(WebView::IsPrivate is_private)
+{
+    auto& self = static_cast<Application&>(the());
+    if (is_private == WebView::IsPrivate::No)
+        return *self.m_session_store;
+    // A private session keeps nothing for the next run and starts empty; create its in-memory store on demand.
+    if (!self.m_private_session_store)
+        self.m_private_session_store = SessionStore::create();
+    return *self.m_private_session_store;
+}
+
+WebView::FaviconStore& Application::favicon_store(WebView::IsPrivate is_private)
+{
+    auto& self = static_cast<Application&>(the());
+    if (is_private == WebView::IsPrivate::No)
+        return *self.m_favicon_store;
+    if (!self.m_private_favicon_store)
+        self.m_private_favicon_store = WebView::FaviconStore::create();
+    return *self.m_private_favicon_store;
 }
 
 void Application::create_platform_options(WebView::BrowserOptions&, WebView::RequestServerOptions&, WebView::WebContentOptions& web_content_options)
@@ -320,9 +361,10 @@ void Application::quit_confirmed()
         return;
     m_quitting = true;
 
-    file_downloader().pause_active_downloads(); // as UI/Qt/Application.cpp:706
-    // Before the windows close, or the session is persisted as "closed windows" (Qt Application.cpp:671).
-    default_session().session_store->application_quitting();
+    file_downloader().pause_active_downloads(); // as UI/Qt/Application.cpp
+    // Before the windows close, or the session is persisted as "closed windows". The session store moved from
+    // WebView::Application's BrowsingSession onto the UI at the tag; it is now reached through session_store().
+    session_store(WebView::IsPrivate::No).application_quitting();
 
     if (m_windows.is_empty()) {
         begin_shutdown();
@@ -368,21 +410,7 @@ Optional<WebView::ViewImplementation&> Application::active_web_view() const
     return {};
 }
 
-Vector<WebView::ViewImplementation&> Application::active_window_web_views() const
-{
-    Vector<WebView::ViewImplementation&> views;
-    if (auto* window = active_window_if_any())
-        window->for_each_tab([&](Tab& tab) { views.append(tab.view()); });
-    return views;
-}
-
-bool Application::activate_tab_with_url(URL::URL const& url) const
-{
-    auto* window = active_window_if_any();
-    return window && window->activate_tab_with_url(url);
-}
-
-Optional<WebView::ViewImplementation&> Application::open_blank_new_tab(Web::HTML::ActivateTab activate_tab) const
+Optional<WebView::ViewImplementation&> Application::open_blank_new_tab(Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const*, MayBePrivate) const
 {
     auto& self = const_cast<Application&>(*this);
     if (auto* window = active_window_if_any())
@@ -391,7 +419,7 @@ Optional<WebView::ViewImplementation&> Application::open_blank_new_tab(Web::HTML
     return window.current_tab()->view();
 }
 
-void Application::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab activate_tab) const
+void Application::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const*) const
 {
     if (auto* window = active_window_if_any()) {
         window->new_tab_from_url(url, activate_tab);
@@ -418,7 +446,7 @@ void Application::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate
     new_window({ url }, {}, is_private);
 }
 
-void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab) const
+void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const*) const
 {
     if (auto* window = active_window_if_any()) {
         window->create_new_tab(activate_tab).view().load(move(navigation));

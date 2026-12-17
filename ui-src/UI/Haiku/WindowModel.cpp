@@ -8,9 +8,10 @@
 #include <LibURL/InternalURLs.h>
 #include <LibCore/EventLoop.h>
 #include <LibURL/URL.h>
+#include <AK/HashMap.h>
 #include <LibWebView/BrowsingSession.h>
-#include <LibWebView/SessionStore.h>
 #include <UI/Haiku/Application.h>
+#include <UI/Haiku/SessionStore.h>
 #include <UI/Haiku/BrowserWindow.h>
 #include <UI/Haiku/Messages.h>
 #include <UI/Haiku/Tab.h>
@@ -38,6 +39,43 @@ WindowModel::WindowModel(u64 id, WebView::IsPrivate is_private)
     auto* window = new BrowserWindow(BRect(80, 60, 80 + default_viewport_size().width() - 1, 60 + default_viewport_size().height() + 60), id, is_private == WebView::IsPrivate::Yes);
     m_window = BMessenger(window);
     m_window_for_show = window;
+
+    register_with_session_store();
+}
+
+SessionStore& WindowModel::session_store()
+{
+    return Application::session_store(m_is_private);
+}
+
+// As Qt BrowserWindow::register_window_with_session_store(): the window takes a SessionWindowId the first time, so
+// its tabs can be recorded against it. With the in-memory store this is best-effort (no persistence yet, #55).
+void WindowModel::register_with_session_store()
+{
+    if (m_session_window_id.has_value())
+        return;
+    if (auto id = session_store().window_opened(); id.is_error())
+        dbgln("Unable to register the window with the session store: {}", id.error());
+    else
+        m_session_window_id = id.value();
+}
+
+// As Qt BrowserWindow::tab_opened wiring: record the tab against the window and remember its SessionTabId so the
+// close path can hand it to tab_closed() for the recently-closed/reopen flow.
+void WindowModel::register_tab_with_session_store(u64 tab_id, URL::URL const& initial_url, Web::HTML::ActivateTab activate_tab)
+{
+    if (!m_session_window_id.has_value())
+        return;
+    SessionStore::TabOpened opened {
+        .window_id = m_session_window_id,
+        .initial_url = initial_url,
+        .insertion_index = {},
+        .is_active = activate_tab == Web::HTML::ActivateTab::Yes ? SessionStore::IsActive::Yes : SessionStore::IsActive::No,
+    };
+    if (auto id = session_store().tab_opened(move(opened)); id.is_error())
+        dbgln("Unable to register the new tab with the session store: {}", id.error());
+    else
+        m_session_tab_ids.set(tab_id, id.value());
 }
 
 WindowModel::~WindowModel()
@@ -116,6 +154,8 @@ Tab& WindowModel::create_new_tab(Web::HTML::ActivateTab activate_tab, Optional<W
     auto& tab_ref = *tab;
     m_tabs.append(move(tab));
 
+    register_tab_with_session_store(tab_ref.id(), tab_ref.view().url(), activate_tab);
+
     // Hand the window one reference to the shared surface, adopted by the PageView on arrival.
     auto surface = tab_ref.view().surface_ref();
     surface->ref();
@@ -155,6 +195,9 @@ void WindowModel::activate_tab(u64 tab_id)
     m_current_tab_id = tab_id;
     tab->view().set_system_visibility_state(Web::HTML::VisibilityState::Visible);
 
+    if (auto session_tab_id = m_session_tab_ids.get(tab_id); session_tab_id.has_value())
+        session_store().active_tab_changed(*session_tab_id);
+
     BMessage message(kMsgTabActivated);
     message.AddUInt64("tab", tab_id);
     send_to_window(message);
@@ -180,12 +223,13 @@ bool WindowModel::definitely_close_tab(u64 tab_id, Function<void()> close)
 
     // Nullable owner: the deferred closure below releases it explicitly (NonnullOwnPtr has no nullptr assignment).
     OwnPtr<Tab> tab = m_tabs.take(*index);
-    // Never persist a private tab into the on-disk default session store; its ephemeral session has no place in
-    // the "recently closed" list and its session store disappears with the private session.
-    if (auto session_tab_id = tab->view().session_tab_id(); session_tab_id.has_value() && m_is_private == WebView::IsPrivate::No) {
-        // As Qt BrowserWindow::definitely_close_tab (BrowserWindow.cpp:781-788).
-        WebView::SessionStore::TabClosed closed { .tab_id = *session_tab_id, .closed_at = UnixDateTime::now() };
-        if (auto result = WebView::Application::default_session().session_store->tab_closed(move(closed)); result.is_error())
+    // Record the close against the session store so the tab joins the recently-closed list. The session tab id
+    // now lives in the model (upstream removed ViewImplementation::session_tab_id and the store moved to the UI).
+    // The private window's store is its own ephemeral in-memory one, so this is safe for both kinds.
+    if (auto session_tab_id = m_session_tab_ids.take(tab_id); session_tab_id.has_value()) {
+        // As Qt BrowserWindow::definitely_close_tab.
+        SessionStore::TabClosed closed { .tab_id = *session_tab_id, .closed_at = UnixDateTime::now() };
+        if (auto result = session_store().tab_closed(move(closed)); result.is_error())
             dbgln("Unable to record the closed tab in the session store: {}", result.error());
     }
 

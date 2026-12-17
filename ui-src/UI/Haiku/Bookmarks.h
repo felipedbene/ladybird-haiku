@@ -52,7 +52,8 @@ struct BookmarkEntry {
 void parse_bookmark_entries(BMessage const& message, AK::Vector<BookmarkEntry>& out);
 void serialize_entries_into(BMessage& message, AK::Vector<BookmarkEntry> const& entries);
 
-// Core-thread [C] bridge over LibWebView's BookmarkStore (the single Bookmarks.json store). Each must run on the
+// Core-thread [C] bridge over the UI-owned BookmarkStore (the single Bookmarks.json store; moved out of
+// LibWebView into the UI at upstream 2026.51.1, reached through Application::bookmark_store()). Each must run on the
 // Core thread, i.e. inside an Application::post_to_core() closure.
 void serialize_bookmarks_into(BMessage& message); // fills the flat arrays + "bar_visible" from the live store
 void bookmark_add(BString url, BString title);

@@ -8,6 +8,7 @@
 add_executable(ladybird main.cpp)
 target_sources(ladybird PRIVATE
     Application.cpp
+    BookmarkStore.cpp
     Bookmarks.cpp
     BookmarksBar.cpp
     BookmarksWindow.cpp
@@ -16,8 +17,11 @@ target_sources(ladybird PRIVATE
     CrashOverlay.cpp
     DownloadManager.cpp
     DownloadsWindow.cpp
+    HubConnection.cpp
     LoadProgressView.cpp
     SecurityButton.cpp
+    SessionHistorySnapshotStorage.cpp
+    SessionStore.cpp
     SuggestionWindow.cpp
     Dialogs.cpp
     FindBar.cpp
@@ -31,13 +35,22 @@ target_sources(ladybird PRIVATE
     WebViewBridge.cpp
     WindowModel.cpp
 )
+# NOTE (chrome integrator): the chrome-menus and chrome-window sub-groups may add further UI/Haiku sources at the
+# tag (e.g. ContextMenus.cpp for the ContextMenuRequest-based menus, or permission/notification stubs). When their
+# branches merge, add every new .cpp they introduce to the SOURCES list above -- see ui-src/requests/*.md.
 
 # libbe: BApplication/BWindow/BView/BBitmap/BTextControl/BAlert/BClipboard/BPrintJob.
 # libtracker: BFilePanel, the native <input type=file> picker (issue #9).
 # libtranslation: BTranslationUtils, used to load a screenshot PNG to print and to store an archived BBitmap on
 # the clipboard for "Copy Image" (issue #7).
 # Every NEEDED entry becomes a package requirement, so nothing is linked speculatively.
-target_link_libraries(ladybird PRIVATE be tracker translation LibFileSystem)
+# LibDatabase (SQLite-backed) is required by the re-homed SessionStore / SessionHistorySnapshotStorage: upstream
+# 2026.51.1 rewrote SessionStore as a LibDatabase-backed event store. The in-memory SessionStore::create() variant
+# the Application uses for now does NOT remove this build/link dependency -- the full Database-backed implementation
+# still compiles in those files. LibDatabase itself pulls in SQLite3, so cross-group request C1 (LibDatabase +
+# SQLite build and link on Haiku arm64) is a HARD dependency for this UI patch, not just a session-restore feature
+# gate. LibUnicode matches UI/Qt's link set for these stores.
+target_link_libraries(ladybird PRIVATE be tracker translation LibFileSystem LibDatabase LibUnicode)
 
 # OUTPUT_NAME "Ladybird" (WebDriver launches a binary of that name,
 # Services/WebDriver/main.cpp) and share/Lagom resources in the build tree.

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <AK/Function.h>
+#include <AK/HashMap.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/Optional.h>
 #include <AK/Vector.h>
@@ -14,6 +15,7 @@
 #include <LibWebCommon/HTML/ActivateTab.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/Forward.h>
+#include <UI/Haiku/SessionStore.h>
 
 #include <Messenger.h>
 
@@ -74,6 +76,14 @@ private:
     Optional<size_t> index_of(u64 tab_id) const;
     void finish_close();
 
+    // Session-store bookkeeping. Upstream 2026.51.1 removed ViewImplementation::session_tab_id() and moved the
+    // store onto the UI (Application::session_store), so the model now owns the window/tab session ids itself
+    // (Qt keeps the per-tab id on its Tab; here it lives beside m_tabs). Registered against the in-memory store
+    // so the recently-closed/reopen-tab flow keeps working; persistent restore is #55.
+    SessionStore& session_store();
+    void register_with_session_store();
+    void register_tab_with_session_store(u64 tab_id, URL::URL const& initial_url, Web::HTML::ActivateTab);
+
     u64 m_id { 0 };
     WebView::IsPrivate m_is_private { WebView::IsPrivate::No };
     BMessenger m_window;
@@ -83,6 +93,9 @@ private:
     Optional<u64> m_current_tab_id;
     bool m_closing { false };
     bool m_closed { false };
+
+    Optional<SessionWindowId> m_session_window_id;
+    HashMap<u64, SessionTabId> m_session_tab_ids; // UI tab id -> session tab id
 };
 
 }
