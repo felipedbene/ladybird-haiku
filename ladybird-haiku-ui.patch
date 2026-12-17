@@ -733,7 +733,7 @@ new file mode 100644
 index 0000000000..6008a2b287
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,748 @@
+@@ -0,0 +1,757 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -741,6 +741,7 @@ index 0000000000..6008a2b287
 + */
 +
 +#include <LibWebView/Application.h>
++#include <LibURL/InternalURLs.h>
 +#include <LibWebCommon/Page/ViewportIsFullscreen.h>
 +#include <UI/Haiku/Application.h>
 +#include <UI/Haiku/BrowserWindow.h>
@@ -1425,6 +1426,14 @@ index 0000000000..6008a2b287
 +            model.new_tab_from_url(WebView::Application::settings().new_tab_page_url(), Web::HTML::ActivateTab::Yes);
 +        });
 +        m_location->MakeFocus(true);
++        return;
++    case kMsgCmdShowSettings:
++        // about:settings is the upstream WebView::Settings-backed WebUI; reuse an open
++        // settings tab if there is one, otherwise open it in a new foreground tab.
++        post_to_model([](WindowModel& model) {
++            if (!model.activate_tab_with_url(URL::about_settings()))
++                model.new_tab_from_url(URL::about_settings(), Web::HTML::ActivateTab::Yes);
++        });
 +        return;
 +    case kMsgCloseCurrentTab:
 +        post_to_model([](WindowModel& model) { model.request_close_current_tab(); });
