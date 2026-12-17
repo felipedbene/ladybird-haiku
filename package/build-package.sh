@@ -66,7 +66,10 @@ VERSION="0~git${COMMIT}"
 # app_server, so the tab strip no longer flickers while a page loads. The Ladybird binary
 # now carries its icon and signature as attributes (mimeset), so the Deskbar
 # Applications menu shows the browser's icon instead of the generic one.
-REVISION=8
+# Revision 9: new application icon (#40): a BeOS-era beige plastic tile with a
+# red ladybug over a grey wireframe globe, drawn to stay legible at 16x16,
+# replacing the faint upstream badge.
+REVISION=9
 PKG="ladybird-${VERSION}-${REVISION}-arm64.hpkg"
 R="$OUT/pkgroot"
 P="$R/apps/Ladybird"
