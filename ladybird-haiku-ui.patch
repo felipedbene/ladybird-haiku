@@ -5905,7 +5905,7 @@ new file mode 100644
 index 0000000000..496a1b81c1
 --- /dev/null
 +++ b/UI/Haiku/TabStrip.cpp
-@@ -0,0 +1,765 @@
+@@ -0,0 +1,775 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -5953,7 +5953,10 @@ index 0000000000..496a1b81c1
 +TabStrip::TabStrip()
 +    : BView("tab strip", B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE | B_FRAME_EVENTS)
 +{
-+    SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
++    // Draw() paints every pixel of the strip, so app_server must not erase an invalidated area to a view colour
++    // first: that erase reaches the screen before Draw() repaints it, and while a tab loads the throbber's
++    // repaint would otherwise flash the strip blank about eleven times a second.
++    SetViewColor(B_TRANSPARENT_COLOR);
 +}
 +
 +TabStrip::~TabStrip()
@@ -5973,7 +5976,14 @@ index 0000000000..496a1b81c1
 +{
 +    if (message->what == kMsgTabStripThrob) {
 +        ++m_throb_phase;
-+        Invalidate();
++        // Only the throbbers change on a pulse: repaint their 16px boxes, not the whole strip.
++        for (auto const& slot : build_slots()) {
++            if (slot.is_group_pill)
++                continue;
++            auto const& item = m_items[slot.item_index];
++            if (item.loading)
++                Invalidate(favicon_box_for(slot.frame, item.pinned));
++        }
 +        return;
 +    }
 +    BView::MessageReceived(message);
@@ -9999,7 +10009,7 @@ new file mode 100644
 index 0000000000..fb7f30758e
 --- /dev/null
 +++ b/UI/Haiku/LoadProgressView.cpp
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,150 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -10031,7 +10041,9 @@ index 0000000000..fb7f30758e
 +
 +void LoadProgressView::AttachedToWindow()
 +{
-+    SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
++    // Draw() paints every pixel exactly once, so app_server must not erase to a view colour first; that erase
++    // is a visible blink on every 40 ms tick.
++    SetViewColor(B_TRANSPARENT_COLOR);
 +    if (m_loading)
 +        start_animation();
 +}
@@ -10071,13 +10083,37 @@ index 0000000000..fb7f30758e
 +void LoadProgressView::MessageReceived(BMessage* message)
 +{
 +    if (message->what == kMsgProgressTick) {
++        // Repaint only where the segment was and where it is now.
++        BRect before = segment_rect();
 +        m_phase += kPhaseStep;
 +        if (m_phase > 1.0f)
 +            m_phase -= 1.0f;
-+        Invalidate();
++        BRect after = segment_rect();
++        if (before.IsValid() && after.IsValid())
++            Invalidate(before | after);
++        else
++            Invalidate();
 +        return;
 +    }
 +    BView::MessageReceived(message);
++}
++
++// The highlighted segment (~35% of the width) at the current phase, clipped to the bounds. Invalid when it is
++// entirely outside them (the start and end of a sweep).
++BRect LoadProgressView::segment_rect() const
++{
++    BRect bounds = Bounds();
++    float width = bounds.Width();
++    float segment = width * 0.35f;
++    float start = m_phase * (width + segment) - segment;
++    BRect fill(bounds.left + start, bounds.top, bounds.left + start + segment, bounds.bottom);
++    if (fill.left < bounds.left)
++        fill.left = bounds.left;
++    if (fill.right > bounds.right)
++        fill.right = bounds.right;
++    if (fill.right <= fill.left)
++        return BRect();
++    return fill;
 +}
 +
 +void LoadProgressView::Draw(BRect)
@@ -10085,28 +10121,27 @@ index 0000000000..fb7f30758e
 +    BRect bounds = Bounds();
 +    // Idle: blend into the chrome so the line disappears.
 +    if (!m_loading) {
-+        SetHighColor(ViewColor());
++        SetHighColor(ui_color(B_PANEL_BACKGROUND_COLOR));
 +        FillRect(bounds);
 +        return;
 +    }
 +
-+    SetHighColor(tint_color(ui_color(B_PANEL_BACKGROUND_COLOR), B_DARKEN_1_TINT));
-+    FillRect(bounds);
-+
-+    // A highlighted segment ~35% of the width sweeps left to right and wraps.
-+    float width = bounds.Width();
-+    float segment = width * 0.35f;
-+    float start = m_phase * (width + segment) - segment;
-+
-+    rgb_color accent = ui_color(B_CONTROL_HIGHLIGHT_COLOR);
-+    SetHighColor(accent);
-+    BRect fill(bounds.left + start, bounds.top, bounds.left + start + segment, bounds.bottom);
-+    if (fill.left < bounds.left)
-+        fill.left = bounds.left;
-+    if (fill.right > bounds.right)
-+        fill.right = bounds.right;
-+    if (fill.right > fill.left)
-+        FillRect(fill);
++    // Each pixel is painted once (track left of the segment, the segment, track right of it), so no area is
++    // filled with the track colour and then repainted -- over a remote desktop that overdraw is a flicker.
++    rgb_color track = tint_color(ui_color(B_PANEL_BACKGROUND_COLOR), B_DARKEN_1_TINT);
++    BRect fill = segment_rect();
++    if (!fill.IsValid()) {
++        SetHighColor(track);
++        FillRect(bounds);
++        return;
++    }
++    SetHighColor(track);
++    if (fill.left > bounds.left)
++        FillRect(BRect(bounds.left, bounds.top, fill.left - 1, bounds.bottom));
++    if (fill.right < bounds.right)
++        FillRect(BRect(fill.right + 1, bounds.top, bounds.right, bounds.bottom));
++    SetHighColor(ui_color(B_CONTROL_HIGHLIGHT_COLOR));
++    FillRect(fill);
 +}
 +
 +BSize LoadProgressView::MinSize()
@@ -10130,7 +10165,7 @@ new file mode 100644
 index 0000000000..ff875ac23c
 --- /dev/null
 +++ b/UI/Haiku/LoadProgressView.h
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,45 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -10168,6 +10203,7 @@ index 0000000000..ff875ac23c
 +private:
 +    void start_animation();
 +    void stop_animation();
++    BRect segment_rect() const;
 +
 +    bool m_loading { false };
 +    float m_phase { 0 }; // 0..1 sweep position
