@@ -40,7 +40,7 @@ CORE_PATCH="$RECIPE/patches/ladybird-haiku.patch"
 #                                                 (replaces the removed Cranelift)
 #   ladybird-audio-haiku.patch      wg:media     (#46) LibAudio/AudioServer backend
 #   ladybird-haiku-ui.patch         wg:chrome    (#48) UI/Haiku on new LibWebView
-OPTIONAL_PATCHES="ladybird-services-haiku.patch ladybird-wasm-haiku.patch ladybird-audio-haiku.patch ladybird-haiku-ui.patch"
+OPTIONAL_PATCHES="ladybird-services-haiku.patch ladybird-wasm-haiku.patch ladybird-audio-haiku.patch ladybird-haiku-ui.patch ladybird-622.patch"
 
 # A build tree and cargo home unique to this driver. cargo's target-dir locking
 # is a silent no-op on Haiku (DeBeOS #638: std's File::lock answers
@@ -187,12 +187,22 @@ phase_lb() {
 # changes when they do. Patches that create new files (the UI patch) are applied
 # with `git apply`, which is all-or-nothing and refuses an already-applied
 # patch, so untracked outputs are reversed out before the reset below.
+# Resolve an optional patch by name: prefer $RECIPE/patches/<name>, fall back to
+# the repo root ($REPO/<name>). Groups stage their patch in either place
+# (e.g. wg:media keeps ladybird-audio-haiku.patch at the repo root), so accept
+# both. Echoes the path if found, nothing otherwise.
+resolve_optional_patch() {
+	if [ -f "$RECIPE/patches/$1" ]; then echo "$RECIPE/patches/$1";
+	elif [ -f "$REPO/$1" ]; then echo "$REPO/$1"; fi
+}
+
 phase_lbpatch() {
 	cd /boot/home/lb
 	# Reverse out any optional patch's new files before resetting tracked files,
 	# newest first, so a re-run starts from a clean target-tag tree.
 	for p in $(echo "$OPTIONAL_PATCHES" | tr ' ' '\n' | tail -r 2>/dev/null || echo "$OPTIONAL_PATCHES"); do
-		[ -f "$RECIPE/patches/$p" ] && git apply -R --quiet "$RECIPE/patches/$p" 2>/dev/null || true
+		f=$(resolve_optional_patch "$p")
+		[ -n "$f" ] && git apply -R --quiet "$f" 2>/dev/null || true
 	done
 	git checkout -- .
 
@@ -203,27 +213,35 @@ phase_lbpatch() {
 	# Optional group patches, in order, if dropped in. `git apply` so a
 	# half-applied later patch cannot leave the tree in a mixed state.
 	for p in $OPTIONAL_PATCHES; do
-		if [ -f "$RECIPE/patches/$p" ]; then
-			echo "== applying optional patch $p =="
-			git apply "$RECIPE/patches/$p" \
+		f=$(resolve_optional_patch "$p")
+		if [ -n "$f" ]; then
+			echo "== applying optional patch $p ($f) =="
+			git apply "$f" \
 				|| { echo "optional patch $p did not apply cleanly" >&2; return 1; }
 		fi
 	done
 
 	# headless-shot is a packager-required binary (build-package.sh refuses a
-	# pool without it) and the headless core's render target; it lives outside
-	# the Ladybird tree, so wire it in under UI/ where the libraries and
-	# ${ladybird_helper_processes} are in scope. Its upstream add_dependencies()
-	# names ladybird_build_resource_files, defined only by a chrome UI this
-	# configuration may gate out, so that ordering line is dropped; the build
-	# phase builds it after the helpers regardless.
-	rm -rf UI/HeadlessShot
-	cp -r "$REPO/headless-shot" UI/HeadlessShot
-	grep -v '^add_dependencies(headless-shot' UI/HeadlessShot/CMakeLists.txt \
-		> UI/HeadlessShot/CMakeLists.tmp
-	mv UI/HeadlessShot/CMakeLists.tmp UI/HeadlessShot/CMakeLists.txt
-	grep -q 'add_subdirectory("HeadlessShot")' UI/CMakeLists.txt \
-		|| printf '\nadd_subdirectory("HeadlessShot")\n' >> UI/CMakeLists.txt
+	# pool without it) and the headless core's render target. It lives outside
+	# the Ladybird tree and links only the engine libraries, so wire it in at
+	# TOP LEVEL -- after add_subdirectory(Services), inside ENABLE_GUI_TARGETS --
+	# NOT under UI/. The UI subdir is gated off for a headless core
+	# (ENABLE_QT_UI/ENABLE_HAIKU_UI both OFF), so a target hung off UI/ would not
+	# build headless. Its upstream add_dependencies() names
+	# ladybird_build_resource_files (defined only by a chrome UI) and the helper
+	# processes; that line is dropped -- the build phase builds the helpers
+	# regardless and resource files are a runtime, not a link, concern.
+	rm -rf HeadlessShot
+	cp -r "$REPO/headless-shot" HeadlessShot
+	grep -v '^add_dependencies(headless-shot' HeadlessShot/CMakeLists.txt \
+		> HeadlessShot/CMakeLists.tmp
+	mv HeadlessShot/CMakeLists.tmp HeadlessShot/CMakeLists.txt
+	if ! grep -q 'add_subdirectory(HeadlessShot)' CMakeLists.txt; then
+		awk '{print} /^    add_subdirectory\(Services\)$/ && !d {print "    add_subdirectory(HeadlessShot)"; d=1}' \
+			CMakeLists.txt > CMakeLists.tmp && mv CMakeLists.tmp CMakeLists.txt
+	fi
+	grep -q 'add_subdirectory(HeadlessShot)' CMakeLists.txt \
+		|| { echo "failed to wire HeadlessShot into top-level CMakeLists.txt" >&2; return 1; }
 }
 
 # Split in two because the fetch is ~8 GB and run-skia-fetch.sh starts with
@@ -318,30 +336,12 @@ phase_configure() {
 		-DCMAKE_CXX_USING_LINKER_LLD=-fuse-ld=lld \
 		-DCMAKE_C_USING_LINKER_MODE=FLAG \
 		-DCMAKE_CXX_USING_LINKER_MODE=FLAG
-
-	# Assert the WebGL codegen edge here, in the graph, rather than finding out
-	# in a compile two hours away. LibCompositing compiles WebGL/WebGLCommandList.cpp
-	# and the generated WebGL/WebGLCommands.cpp; both reach
-	# <LibCompositing/WebGL/GLFunctions.h> through
-	# WebGLCommands.h:8 (emitted by Meta/Generators/generate_libweb_webgl_commands.py).
-	# Upstream never gives LibCompositing an edge to the generator that writes
-	# that header -- only Services/Compositor declares GLFunctions.cpp, and the
-	# generate_GLFunctions.cpp custom target is not ALL (Meta/CMake/utils.cmake,
-	# add_custom_target without ALL), so `ninja ladybird WebContent WebDriver`
-	# never asks for it and dies with
-	# "'LibCompositing/WebGL/GLFunctions.h' file not found". patches/
-	# ladybird-haiku.patch adds the missing
-	# `add_dependencies(LibCompositing generate_GLFunctions.cpp)`; this checks
-	# that it survived the last re-cut of that patch. Of the 63 generators in the
-	# graph it is the only one whose output has no path from its consumer, which
-	# is exactly why nothing else catches a dropped hunk (issue 599).
-	if ! grep '^build cmake_object_order_depends_target_LibCompositing:' \
-			"$BUILDDIR/build.ninja" \
-			| grep -q 'Libraries/LibCompositing/generate_GLFunctions\.cpp'; then
-		echo "LibCompositing has no order-only edge to generate_GLFunctions.cpp --" >&2
-		echo "the ladybird-haiku.patch LibCompositing/CMakeLists.txt hunk is gone" >&2
-		return 1
-	fi
+	# NOTE: the old generate_GLFunctions.cpp order-only-edge assertion is gone:
+	# at 2026.51.1 the WebGL command stream is generated in Rust
+	# (Libraries/LibCompositing/Rust/generate/), LibCompositing no longer includes
+	# the C++-generated GLFunctions.h, and the ANGLE GL entry points are consumed
+	# only by Services/Compositor (compositorservice) via ${ANGLE_TARGETS}. The
+	# DeBeOS ANGLE shim (check_for_dependencies.cmake) still supplies those.
 }
 
 # Single-instance cargo guard (DeBeOS #638). mkdir is the atomic primitive here:
