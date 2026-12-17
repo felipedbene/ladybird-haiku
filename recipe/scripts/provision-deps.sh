@@ -96,9 +96,10 @@ cmake -G Ninja -DCMAKE_INSTALL_PREFIX=$PREFIX \
   -DFASTFLOAT_TEST=OFF -DFASTFLOAT_INSTALL=ON ..
 ninja install
 
-# 3. simdutf -- build the static lib + its CMake config package.
+# 3. simdutf 9.5.0 -- build the static lib + its CMake config package. Pinned to
+#    the version Ladybird 2026.51.1's vcpkg manifest overrides to (was 9.1.0).
 cd /boot/home && rm -rf simdutf
-git clone --depth 1 --template= https://github.com/simdutf/simdutf.git
+git clone --depth 1 --template= -b v9.5.0 https://github.com/simdutf/simdutf.git
 cd simdutf && mkdir build && cd build
 cmake -G Ninja -DCMAKE_INSTALL_PREFIX=$PREFIX -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
@@ -107,12 +108,14 @@ cmake -G Ninja -DCMAKE_INSTALL_PREFIX=$PREFIX -DCMAKE_BUILD_TYPE=Release \
   -DSIMDUTF_BENCHMARKS=OFF -DSIMDUTF_CXX_STANDARD=20 ..
 ninja && ninja install
 
-# 3b. simdjson 5.0.2 -- matches the repo's runtime package, and the version
-#     pkgconfig/simdjson.pc declares. THREADS_ENABLED to match that .pc's
+# 3b. simdjson 5.1.1 -- the version Ladybird 2026.51.1's vcpkg manifest overrides
+#     to (was 4.6.4 at the old pin, 5.0.2 built here before). Built from source
+#     rather than the DeBeOS repo's simdjson_devel, which lags its own runtime
+#     package. THREADS_ENABLED to match pkgconfig/simdjson.pc's
 #     -DSIMDJSON_THREADS_ENABLED=1, or the header and the lib disagree about
 #     simdjson::dom::parser's layout.
 cd /boot/home && rm -rf simdjson-src
-git clone --depth 1 --template= -b v5.0.2 https://github.com/simdjson/simdjson.git simdjson-src
+git clone --depth 1 --template= -b v5.1.1 https://github.com/simdjson/simdjson.git simdjson-src
 cd simdjson-src && mkdir build && cd build
 cmake -G Ninja -DCMAKE_INSTALL_PREFIX=$PREFIX -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
@@ -127,6 +130,62 @@ ninja && ninja install
 #     and because a failed WebContent start is the only symptom of getting it
 #     wrong, which makes it worth re-running on its own.
 PREFIX=$PREFIX sh "$(dirname "$0")/build-tommath.sh"
+
+# 3d. llvm-libc header-only math shim (NEW at 2026.51.1). AK's math uses LLVM
+#     libc's header-only double/float functions; check_for_dependencies.cmake
+#     does find_path(LLVM_LIBC_INCLUDE_DIR NAMES llvm-libc/shared/math.h REQUIRED)
+#     and rust_crate.cmake passes LLVM_LIBC_INCLUDE_DIR/llvm-libc to cargo. Vendor
+#     exactly the header subset Ladybird's vcpkg overlay port installs, at the
+#     pinned commit, into $PREFIX/include/llvm-libc ($PREFIX is on
+#     CMAKE_PREFIX_PATH, so find_path resolves it with no -D flag).
+LLVMLIBC_COMMIT=e54169423e7ee5d8b41c2f1b6f7a59000c901ee0
+cd /boot/home && rm -rf llvm-libc-src llvm-project.tar.gz
+curl -fsSL -o llvm-project.tar.gz \
+  "https://github.com/llvm/llvm-project/archive/$LLVMLIBC_COMMIT.tar.gz"
+mkdir -p llvm-libc-src && cd llvm-libc-src
+tar xzf ../llvm-project.tar.gz "llvm-project-$LLVMLIBC_COMMIT/libc"
+LIBC="llvm-project-$LLVMLIBC_COMMIT/libc"
+rm -rf "$PREFIX/include/llvm-libc"
+for d in hdr include shared src/__support src/string/memory_utils; do
+  for h in $(find "$LIBC/$d" -name '*.h' 2>/dev/null); do
+    rel=${h#$LIBC/}
+    mkdir -p "$PREFIX/include/llvm-libc/$(dirname "$rel")"
+    cp "$h" "$PREFIX/include/llvm-libc/$rel"
+  done
+done
+cd /boot/home && rm -f llvm-project.tar.gz
+test -e "$PREFIX/include/llvm-libc/shared/math.h" \
+  || { echo "llvm-libc headers missing" >&2; exit 1; }
+
+# 3e. zmij 1.2 (NEW at 2026.51.1) -- vitaut/zmij, the float-to-string library AK
+#     uses (Format.cpp, StringConversions.cpp). find_package(zmij CONFIG REQUIRED)
+#     needs its CMake config package; build it into $PREFIX. The explicit-array-
+#     sizes patch is the one Ladybird's vcpkg overlay port carries.
+cd /boot/home && rm -rf zmij-src
+git clone --depth 1 --template= -b v1.2 https://github.com/vitaut/zmij.git zmij-src
+cd zmij-src
+ZMIJ_PATCH=/boot/home/lb/Meta/CMake/vcpkg/overlay-ports/zmij/001-explicit-array-sizes.patch
+[ -f "$ZMIJ_PATCH" ] && patch -p1 --no-backup-if-mismatch < "$ZMIJ_PATCH" || true
+mkdir build && cd build
+cmake -G Ninja -DCMAKE_INSTALL_PREFIX=$PREFIX -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_AR=/boot/system/bin/ar -DCMAKE_RANLIB=/boot/system/bin/ranlib \
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DZMIJ_TEST=OFF -DZMIJ_EXAMPLE=OFF ..
+ninja && ninja install
+test -e "$PREFIX/lib/cmake/zmij/zmij-config.cmake" \
+  || { echo "zmij config package missing" >&2; exit 1; }
+
+# 3f. libyuv headers (TEMPORARY, bring-up only). Services/CameraServer does
+#     find_path(libyuv.h REQUIRED), so configure cannot complete without the
+#     header even though the headless core does not build CameraServer. wg:media
+#     stages a runtime-only libyuv hpkg (lib:libyuv, no devel headers), so pull
+#     the matching include/ tree from upstream so configure resolves. REMOVE once
+#     wg:media publishes a libyuv_devel (headers) package -- see core report.
+cd /boot/home && rm -rf yuvh && mkdir yuvh && cd yuvh
+curl -fsSL "https://chromium.googlesource.com/libyuv/libyuv/+archive/HEAD/include.tar.gz" \
+  -o inc.tar.gz && tar xzf inc.tar.gz
+cp libyuv.h "$PREFIX/include/" && cp -r libyuv "$PREFIX/include/"
+test -e "$PREFIX/include/libyuv.h" || { echo "libyuv.h missing" >&2; exit 1; }
 
 # 4. wuffs -- single-file header the LibImageDecoders find_path() needs.
 curl -fsSL -o $PREFIX/include/wuffs/wuffs-v0.3.c \

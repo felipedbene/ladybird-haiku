@@ -1,0 +1,8 @@
+M2 headless core link -- Thu Dec 17 23:54:40 GMT 2026
+upstream: e73588885f7352287e4211c1596f8a8283cd9472
+ladybird-render  2785320
+ladybird-net  8095648
+ladybird-image  222168
+headless-shot  171560
+target->output: WebContent=ladybird-render RequestServer=ladybird-net ImageDecoder=ladybird-image headless-shot=headless-shot
+last build: BUILD_RC=0 at 23:50:57 GMT (ninja -k 0, 1608/1608 edges, 0 FAILED)

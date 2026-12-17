@@ -27,14 +27,20 @@ RECIPE="$REPO/recipe"
 PREFIX=/boot/home/lbdeps
 LOGDIR="${LOGDIR:-/boot/home/wall-logs}"
 
-# The native Interface Kit chrome, referenced where it already lives rather than
-# copied in: it is one 148 KB patch and two copies would drift. See
-# phase_lbpatch for why it applies on top of this directory's patch.
-UI_PATCH="$REPO/ladybird-haiku-ui.patch"
+# The core Haiku platform patch (this group, wg:core / wg:platform). It is the
+# only patch this recipe applies for a headless core bring-up; it must land
+# first because every other group's patch is cut on top of its post-image.
+CORE_PATCH="$RECIPE/patches/ladybird-haiku.patch"
 
-# The #622 damage refinement, which is package revision 4. It is cut against the
-# UI patch's post-image and applies directly on top of it.
-DAMAGE_PATCH="$REPO/ladybird-622.patch"
+# Optional per-group patches, applied IN THIS ORDER after the core patch when
+# present. Other groups "drop a file in" at these paths; a missing file is
+# skipped, so the core can be brought up before the later groups land anything.
+#   ladybird-services-haiku.patch   wg:processes (#45) new process model
+#   ladybird-wasm-haiku.patch       wg:jit       (#47) Rust Wasm / LibJS JIT
+#                                                 (replaces the removed Cranelift)
+#   ladybird-audio-haiku.patch      wg:media     (#46) LibAudio/AudioServer backend
+#   ladybird-haiku-ui.patch         wg:chrome    (#48) UI/Haiku on new LibWebView
+OPTIONAL_PATCHES="ladybird-services-haiku.patch ladybird-wasm-haiku.patch ladybird-audio-haiku.patch ladybird-haiku-ui.patch ladybird-622.patch"
 
 # A build tree and cargo home unique to this driver. cargo's target-dir locking
 # is a silent no-op on Haiku (DeBeOS #638: std's File::lock answers
@@ -167,58 +173,75 @@ phase_lb() {
 	phase_lbpatch
 }
 
-# Re-apply the Haiku patch stack to an existing checkout. Every iteration on
-# ladybird-haiku.patch needs the tree back at 90998c5d first, and a re-clone of
-# Ladybird's full history to undo a dozen edited lines is not a sensible price.
+# Re-apply the Haiku patch stack to an existing checkout. Every iteration on a
+# patch needs the tree back at the target tag first, and a re-clone of
+# Ladybird's full history to undo a few edited lines is not a sensible price.
 # `checkout -- .` only touches tracked files, so the build tree under
 # /boot/home/lb/build-* (untracked) survives; deliberately no `clean`, which
 # would delete it.
 #
-# TWO patches now, in this order, and the order is the whole point.
-# ladybird-haiku.patch is the port; it leaves CMakeLists.txt at blob 8fa606df0a,
-# which is exactly the pre-image ladybird-haiku-ui.patch was cut against (it was
-# cut on top of ladybird-haiku-arm64-wave3.patch, whose
-# CMakeLists.txt post-image is the same blob). LocalServer.cpp (34a9426c4d) and
-# cmake_options.cmake (d290b5b2d6) likewise agree between the two stacks, and
-# Process.cpp/UI/CMakeLists.txt are untouched by the first patch -- so all five
-# shared files line up and the UI patch applies unmodified.
-#
-# The first patch keeps its original `patch -p1` invocation deliberately -- it is
-# what every build so far has used against this exact checkout, and `git apply`
-# is stricter about context, so swapping it would be an untested change to a
-# working step. The UI patch gets `git apply` instead, because it creates 23 new
-# files under UI/Haiku/ and that wants to be all-or-nothing: `patch` would
-# cheerfully re-create them over a half-reverted tree, where `git apply` refuses
-# an already-applied patch outright. Those untracked files also survive
-# `checkout -- .`, so reverse the UI patch out before resetting, or the
-# re-apply trips over its own output.
+# Apply order (the whole point): the core platform patch first, then each
+# optional group patch that is present, in OPTIONAL_PATCHES order. Every group
+# patch is cut on top of the post-image of the patches before it, so other
+# groups only ever "drop a file in" at $RECIPE/patches/<name> -- nothing here
+# changes when they do. Patches that create new files (the UI patch) are applied
+# with `git apply`, which is all-or-nothing and refuses an already-applied
+# patch, so untracked outputs are reversed out before the reset below.
+# Resolve an optional patch by name: prefer $RECIPE/patches/<name>, fall back to
+# the repo root ($REPO/<name>). Groups stage their patch in either place
+# (e.g. wg:media keeps ladybird-audio-haiku.patch at the repo root), so accept
+# both. Echoes the path if found, nothing otherwise.
+resolve_optional_patch() {
+	if [ -f "$RECIPE/patches/$1" ]; then echo "$RECIPE/patches/$1";
+	elif [ -f "$REPO/$1" ]; then echo "$REPO/$1"; fi
+}
+
 phase_lbpatch() {
 	cd /boot/home/lb
-	git apply -R --quiet "$UI_PATCH" 2>/dev/null || true
+	# Reverse out any optional patch's new files before resetting tracked files,
+	# newest first, so a re-run starts from a clean target-tag tree.
+	for p in $(echo "$OPTIONAL_PATCHES" | tr ' ' '\n' | tail -r 2>/dev/null || echo "$OPTIONAL_PATCHES"); do
+		f=$(resolve_optional_patch "$p")
+		[ -n "$f" ] && git apply -R --quiet "$f" 2>/dev/null || true
+	done
 	git checkout -- .
-	patch -p1 --no-backup-if-mismatch < "$RECIPE/patches/ladybird-haiku.patch"
-	git apply "$UI_PATCH"
-	# Package revision 4's change. Without it this recipe reproduces revision 3's
-	# stack while the packager stamps whatever REVISION says, so a "revision 5"
-	# built here would silently ship without the #622 damage refinement.
-	git apply "$DAMAGE_PATCH"
-	test -f UI/Haiku/CMakeLists.txt \
-		|| { echo "UI/Haiku missing -- the UI patch did not apply" >&2; return 1; }
+
+	# Core platform patch. Kept on `patch -p1`: it is what every build has used
+	# against this checkout; `git apply` is stricter about context.
+	patch -p1 --no-backup-if-mismatch < "$CORE_PATCH"
+
+	# Optional group patches, in order, if dropped in. `git apply` so a
+	# half-applied later patch cannot leave the tree in a mixed state.
+	for p in $OPTIONAL_PATCHES; do
+		f=$(resolve_optional_patch "$p")
+		if [ -n "$f" ]; then
+			echo "== applying optional patch $p ($f) =="
+			git apply "$f" \
+				|| { echo "optional patch $p did not apply cleanly" >&2; return 1; }
+		fi
+	done
 
 	# headless-shot is a packager-required binary (build-package.sh refuses a
-	# pool without it) but it lives outside the Ladybird tree, so nothing builds
-	# it unless it is wired in. Attach it under UI/, where every library and
-	# ${ladybird_helper_processes} is already in scope. Its upstream
-	# add_dependencies() names ladybird_build_resource_files, which the Qt UI
-	# defines and this configuration gates out, so that ordering line is dropped;
-	# phase_build builds it after the helpers regardless.
-	rm -rf UI/HeadlessShot
-	cp -r "$REPO/headless-shot" UI/HeadlessShot
-	grep -v '^add_dependencies(headless-shot' UI/HeadlessShot/CMakeLists.txt \
-		> UI/HeadlessShot/CMakeLists.tmp
-	mv UI/HeadlessShot/CMakeLists.tmp UI/HeadlessShot/CMakeLists.txt
-	grep -q 'add_subdirectory("HeadlessShot")' UI/CMakeLists.txt \
-		|| printf '\nadd_subdirectory("HeadlessShot")\n' >> UI/CMakeLists.txt
+	# pool without it) and the headless core's render target. It lives outside
+	# the Ladybird tree and links only the engine libraries, so wire it in at
+	# TOP LEVEL -- after add_subdirectory(Services), inside ENABLE_GUI_TARGETS --
+	# NOT under UI/. The UI subdir is gated off for a headless core
+	# (ENABLE_QT_UI/ENABLE_HAIKU_UI both OFF), so a target hung off UI/ would not
+	# build headless. Its upstream add_dependencies() names
+	# ladybird_build_resource_files (defined only by a chrome UI) and the helper
+	# processes; that line is dropped -- the build phase builds the helpers
+	# regardless and resource files are a runtime, not a link, concern.
+	rm -rf HeadlessShot
+	cp -r "$REPO/headless-shot" HeadlessShot
+	grep -v '^add_dependencies(headless-shot' HeadlessShot/CMakeLists.txt \
+		> HeadlessShot/CMakeLists.tmp
+	mv HeadlessShot/CMakeLists.tmp HeadlessShot/CMakeLists.txt
+	if ! grep -q 'add_subdirectory(HeadlessShot)' CMakeLists.txt; then
+		awk '{print} /^    add_subdirectory\(Services\)$/ && !d {print "    add_subdirectory(HeadlessShot)"; d=1}' \
+			CMakeLists.txt > CMakeLists.tmp && mv CMakeLists.tmp CMakeLists.txt
+	fi
+	grep -q 'add_subdirectory(HeadlessShot)' CMakeLists.txt \
+		|| { echo "failed to wire HeadlessShot into top-level CMakeLists.txt" >&2; return 1; }
 }
 
 # Split in two because the fetch is ~8 GB and run-skia-fetch.sh starts with
@@ -270,31 +293,28 @@ phase_pc() {
 		|| { echo "libavif1.0_devel missing -- run phase avif" >&2; return 1; }
 }
 
-# ENABLE_HAIKU_UI=ON is what gets `bin/Ladybird` built, and without it WebDriver
-# has no browser to launch (Services/WebDriver/main.cpp:216) -- that, not a
-# missing port, is why this recipe had no rendered pixel. The two chrome options
-# are mutually exclusive (cmake_options.cmake FATAL_ERRORs on both: each defines
-# the `ladybird` target), so QT_UI stays OFF. Both are passed explicitly rather
-# than leaning on the Haiku defaults, so the configure line says what it builds.
-#
-# The UI patch moves the helper services to libexec/. `rm -rf "$BUILDDIR"` above
-# means that is never a mixed tree; a *reconfigure in place* of a previously
-# headless tree would leave helper copies in both bin/ and libexec/, which
-# package/build-package.sh refuses to package.
-#
-# ENABLE_CRANELIFT_JIT=ON is passed explicitly for the same reason as the two
-# chrome options: it is the upstream default, but a default is not a statement of
-# intent, and the WASM JIT is the one feature on this recipe that can switch
-# itself off without failing anything -- see phase_craneliftcheck.
+# Headless core first (HAIKU_UI=OFF): this builds the Services the render path
+# needs (WebContent/RequestServer/ImageDecoder) plus headless-shot, with no Qt
+# and no Interface Kit chrome. The two chrome options are mutually exclusive
+# (cmake_options.cmake FATAL_ERRORs on both: each defines the `ladybird`
+# target), so QT_UI stays OFF and HAIKU_UI is gated by the env var above.
+# `rm -rf "$BUILDDIR"` keeps a reconfigure from leaving a mixed headless/chrome
+# tree that package/build-package.sh would refuse.
 phase_configure() {
 	cd /boot/home/lb
 	rm -rf "$BUILDDIR"
+	# HAIKU_UI gates the native Interface Kit chrome. The catch-up brings the
+	# headless core up FIRST (issue #43 "Done when": configure with
+	# -DENABLE_HAIKU_UI=OFF), so this defaults OFF; wg:chrome (#48) rebuilds it
+	# ON once UI/Haiku is rebased onto the new LibWebView. ENABLE_CRANELIFT_JIT
+	# is gone -- Cranelift/WasmCompiler were removed upstream (bc27e72565); the
+	# replacement Rust Wasm / LibJS JIT is wg:jit's ladybird-wasm-haiku.patch.
+	HAIKU_UI="${HAIKU_UI:-OFF}"
 	cmake -G Ninja -B "$BUILDDIR" -S . \
 		-DCMAKE_BUILD_TYPE=Release \
 		-DENABLE_LTO_FOR_RELEASE=OFF \
-		-DENABLE_CRANELIFT_JIT=ON \
 		-DENABLE_QT_UI=OFF \
-		-DENABLE_HAIKU_UI=ON \
+		-DENABLE_HAIKU_UI="$HAIKU_UI" \
 		-DBUILD_TESTING=OFF \
 		-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
 		-DCMAKE_PREFIX_PATH=$PREFIX \
@@ -316,72 +336,12 @@ phase_configure() {
 		-DCMAKE_CXX_USING_LINKER_LLD=-fuse-ld=lld \
 		-DCMAKE_C_USING_LINKER_MODE=FLAG \
 		-DCMAKE_CXX_USING_LINKER_MODE=FLAG
-
-	# Assert the WebGL codegen edge here, in the graph, rather than finding out
-	# in a compile two hours away. LibCompositing compiles WebGL/WebGLCommandList.cpp
-	# and the generated WebGL/WebGLCommands.cpp; both reach
-	# <LibCompositing/WebGL/GLFunctions.h> through
-	# WebGLCommands.h:8 (emitted by Meta/Generators/generate_libweb_webgl_commands.py).
-	# Upstream never gives LibCompositing an edge to the generator that writes
-	# that header -- only Services/Compositor declares GLFunctions.cpp, and the
-	# generate_GLFunctions.cpp custom target is not ALL (Meta/CMake/utils.cmake,
-	# add_custom_target without ALL), so `ninja ladybird WebContent WebDriver`
-	# never asks for it and dies with
-	# "'LibCompositing/WebGL/GLFunctions.h' file not found". patches/
-	# ladybird-haiku.patch adds the missing
-	# `add_dependencies(LibCompositing generate_GLFunctions.cpp)`; this checks
-	# that it survived the last re-cut of that patch. Of the 63 generators in the
-	# graph it is the only one whose output has no path from its consumer, which
-	# is exactly why nothing else catches a dropped hunk (issue 599).
-	if ! grep '^build cmake_object_order_depends_target_LibCompositing:' \
-			"$BUILDDIR/build.ninja" \
-			| grep -q 'Libraries/LibCompositing/generate_GLFunctions\.cpp'; then
-		echo "LibCompositing has no order-only edge to generate_GLFunctions.cpp --" >&2
-		echo "the ladybird-haiku.patch LibCompositing/CMakeLists.txt hunk is gone" >&2
-		return 1
-	fi
-}
-
-# Assert the WASM Cranelift JIT is really in the graph, straight after configure
-# and before an hour of compiling.
-#
-# This exists because the JIT is the one feature here whose absence is
-# *completely silent*. WASM_COMPILED_FAULT_RECOVERY_SUPPORTED is set by
-# Libraries/LibWasm/CMakeLists.txt from a platform list that upstream writes as
-# WIN32 / APPLE / Linux-on-x86_64|aarch64; Haiku is not on it, and the DeBeOS
-# `elseif(HAIKU)` branch that puts it there keys off `uname -m` because
-# CMAKE_SYSTEM_PROCESSOR arrives as "other" (DeBeOS #701). If that probe ever
-# comes back empty the flag goes to 0, and a 0 flag does not drop fault recovery
-# alone -- try_cranelift_compile() returns false outright
-# (Libraries/LibWasm/CraneliftBridge.cpp:1293), so every function falls back to
-# the bytecode interpreter. Nothing fails. CMake prints nothing, ninja goes
-# green, liblagom-wasm still links the bridge translation unit, and the recipe
-# ships a browser whose WASM JIT never compiles a single function. The earlier
-# ladybird-haiku-arm64-wave3.patch stack did exactly that for a
-# whole wave while its notes recorded "cranelift ON" (issue 599, Track B).
-#
-# So: check the switch, the flag, and the object file. The object file is the
-# part that cannot be argued with -- CraneliftStubs.cpp is the no-JIT
-# translation unit, and if it is the one in the graph there is no JIT at all.
-phase_craneliftcheck() {
-	cd "/boot/home/lb/$BUILDDIR"
-	grep -q '^ENABLE_CRANELIFT_JIT:BOOL=ON$' CMakeCache.txt \
-		|| { echo "ENABLE_CRANELIFT_JIT is not ON in CMakeCache.txt" >&2; return 1; }
-	grep -q 'WASM_COMPILED_FAULT_RECOVERY_SUPPORTED=1' build.ninja \
-		|| { echo "WASM_COMPILED_FAULT_RECOVERY_SUPPORTED is not 1 -- the JIT would be inert (uname -m probe in LibWasm/CMakeLists.txt?)" >&2; return 1; }
-	# `if`, not `cmd && { ...; }`: under `set -e` a grep that correctly finds
-	# nothing would otherwise abort the phase as a false failure.
-	if grep -q 'WASM_COMPILED_FAULT_RECOVERY_SUPPORTED=0' build.ninja; then
-		echo "some target still compiles with WASM_COMPILED_FAULT_RECOVERY_SUPPORTED=0" >&2
-		return 1
-	fi
-	grep -q 'CraneliftBridge\.cpp\.o' build.ninja \
-		|| { echo "CraneliftBridge.cpp.o is not in the build graph" >&2; return 1; }
-	if grep -q 'CraneliftStubs\.cpp\.o' build.ninja; then
-		echo "CraneliftStubs.cpp.o is in the build graph -- this is the stubbed, no-JIT LibWasm" >&2
-		return 1
-	fi
-	echo "cranelift JIT is in the graph: flag 1, CraneliftBridge.cpp.o, no stubs"
+	# NOTE: the old generate_GLFunctions.cpp order-only-edge assertion is gone:
+	# at 2026.51.1 the WebGL command stream is generated in Rust
+	# (Libraries/LibCompositing/Rust/generate/), LibCompositing no longer includes
+	# the C++-generated GLFunctions.h, and the ANGLE GL entry points are consumed
+	# only by Services/Compositor (compositorservice) via ${ANGLE_TARGETS}. The
+	# DeBeOS ANGLE shim (check_for_dependencies.cmake) still supplies those.
 }
 
 # Single-instance cargo guard (DeBeOS #638). mkdir is the atomic primitive here:
@@ -406,15 +366,28 @@ take_cargo_lock() {
 	trap 'rm -rf "$LOCK_DIR"' EXIT
 }
 
+# The headless core (catch-up M2, issue #44 "Done when"): the three Services the
+# render path needs plus headless-shot, all linked with no failed ninja edges.
+# This is the milestone every other group builds on top of; it needs neither a
+# chrome nor the Wasm JIT, so it is reachable before wg:jit / wg:chrome land.
+phase_corelink() {
+	take_cargo_lock || return 1
+	cd "/boot/home/lb/$BUILDDIR"
+	ninja -j"$JOBS" WebContent RequestServer ImageDecoder headless-shot
+	for t in WebContent RequestServer ImageDecoder headless-shot; do
+		test -x "bin/$t" \
+			|| { echo "bin/$t not produced -- headless core did not link" >&2; return 1; }
+	done
+	echo "headless core linked: WebContent RequestServer ImageDecoder headless-shot"
+}
+
+# The full native-chrome build (wg:chrome, HAIKU_UI=ON). `ladybird` is the
+# native chrome (OUTPUT_NAME "Ladybird"); WebDriver needs it on PATH to start a
+# session. headless-shot is wired in by phase_lbpatch and required by
+# build-package.sh.
 phase_build() {
 	take_cargo_lock || return 1
 	cd "/boot/home/lb/$BUILDDIR"
-	# `ladybird` is the native chrome (OUTPUT_NAME "Ladybird"); it is the target
-	# WebDriver needs on PATH to start a session, and the one the headless-only
-	# stack could not produce.
-	# headless-shot is wired in by phase_lbpatch and is required by
-	# build-package.sh, so build it here rather than leaving the packager to
-	# fail on a pool that is missing one binary after a multi-hour build.
 	ninja -j"$JOBS" ladybird WebContent WebDriver headless-shot
 	test -x bin/Ladybird \
 		|| { echo "bin/Ladybird not produced" >&2; return 1; }
@@ -433,67 +406,20 @@ phase_pdfjs() {
 		"/boot/home/lb/$BUILDDIR/share/Lagom/ladybird/pdfjs"
 }
 
-# Run the WASM Cranelift JIT, having asserted in phase_craneliftcheck that it is
-# in the graph. The graph check catches the switch regressing; this catches the
-# JIT regressing -- a bridge that compiles and links but emits nothing, or a
-# fault-recovery path that kills the process instead of raising a WASM trap.
-#
-# The module is 80 bytes of hand-assembled WASM rather than a checked-in fixture
-# or a wat2wasm dependency: three exported functions is the whole fixture, and
-# `i32.div_s` and `i32.load` are chosen because they are the two instructions
-# that reach the signal paths the DeBeOS patch adds. A division by zero is a
-# cranelift-emitted trap instruction (SIGILL/SIGFPE) decoded through the
-# function's trap table by cranelift_trap_message(); a load past the memory is a
-# guard-page SIGSEGV resumed through uc_mcontext.elr. Both of those are
-# DeBeOS-specific code, and neither is exercised by anything else in the recipe.
+# WASM / LibJS JIT check (wg:jit, #47), the replacement for the removed Cranelift
+# craneliftcheck/wasmjit phases. The check itself lives in wg:jit's
+# recipe/scripts/check-wasm-jit.sh (dropped in with ladybird-wasm-haiku.patch);
+# it needs bin/wasm and bin/js, so it runs after a full `build`. Skipped (not
+# failed) when the script has not been integrated yet, so the headless `core`
+# meta-phase does not depend on it.
 phase_wasmjit() {
-	take_cargo_lock || return 1
+	if [ ! -f "$RECIPE/scripts/check-wasm-jit.sh" ]; then
+		echo "check-wasm-jit.sh absent -- wg:jit not integrated yet; skipping" >&2
+		return 0
+	fi
 	cd "/boot/home/lb/$BUILDDIR"
-	ninja -j"$JOBS" wasm
-	test -x bin/wasm || { echo "bin/wasm not produced" >&2; return 1; }
-
-	mod=/boot/home/jit-probe.wasm
-	python3.10 - "$mod" <<-'PY'
-		import struct, sys
-		def sec(i, p): return bytes([i, len(p)]) + p
-		def exp(n, i): return bytes([len(n)]) + n.encode() + bytes([0, i])
-		def body(b): return bytes([len(b)]) + b
-		types = bytes([2, 0x60, 2, 0x7f, 0x7f, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f])
-		mod = (b"\0asm" + struct.pack("<I", 1)
-		    + sec(1, types)                                   # (i32,i32)->i32, (i32)->i32
-		    + sec(3, bytes([3, 0, 0, 1]))                     # 3 funcs
-		    + sec(5, bytes([1, 0, 1]))                        # 1 memory, min 1 page
-		    + sec(7, bytes([3]) + exp("add", 0) + exp("dvs", 1) + exp("ld", 2))
-		    + sec(10, bytes([3])
-		        + body(bytes([0, 0x20, 0, 0x20, 1, 0x6a, 0x0b]))      # i32.add
-		        + body(bytes([0, 0x20, 0, 0x20, 1, 0x6d, 0x0b]))      # i32.div_s
-		        + body(bytes([0, 0x20, 0, 0x28, 2, 0, 0x0b]))))       # i32.load
-		open(sys.argv[1], "wb").write(mod)
-	PY
-
-	export LIBRARY_PATH="/boot/home/lb/$BUILDDIR/lib:$LIBRARY_PATH"
-
-	# --dump-native prints a byte count per cranelift-compiled function. A 0 flag
-	# makes try_cranelift_compile() return false and this list comes out empty,
-	# which is the inert-JIT signature. (The disassembly itself needs objdump at
-	# the hard-coded /usr/bin/objdump, which does not exist here; the byte count
-	# is the part that matters.)
-	./bin/wasm --dump-native -i "$mod" > jit-dump.txt 2>&1 || true
-	grep -q "Function #0 'add' ([1-9][0-9]* bytes)" jit-dump.txt \
-		|| { echo "no native code emitted for 'add' -- the JIT is inert" >&2; cat jit-dump.txt >&2; return 1; }
-
-	# bin/wasm pushes --arg onto a stack, so the LAST --arg is parameter 0.
-	# Reading that backwards makes a correct JIT look like it swaps every
-	# non-commutative operand: these two are div_s(12, 5) and div_s(12, 0).
-	./bin/wasm -e dvs --arg i32.const:5 --arg i32.const:12 "$mod" 2>&1 | grep -q '^  -> 2$' \
-		|| { echo "i32.div_s(12, 5) did not return 2" >&2; return 1; }
-	./bin/wasm -e dvs --arg i32.const:0 --arg i32.const:12 "$mod" 2>&1 \
-		| grep -q 'Execution trapped: Integer division overflow' \
-		|| { echo "i32.div_s by zero did not raise a WASM trap (cranelift trap table?)" >&2; return 1; }
-	./bin/wasm -e ld --arg i32.const:1048576 "$mod" 2>&1 \
-		| grep -q 'Execution trapped: Memory access out of bounds' \
-		|| { echo "out-of-bounds load did not raise a WASM trap (uc_mcontext.elr resume?)" >&2; return 1; }
-	echo "cranelift JIT emits native code and both fault-recovery paths trap"
+	ninja -j"$JOBS" wasm js
+	sh "$RECIPE/scripts/check-wasm-jit.sh" "/boot/home/lb/$BUILDDIR"
 }
 
 run_phase() {
@@ -508,9 +434,20 @@ run_phase() {
 	return 1
 }
 
+# Headless-core catch-up bring-up: M1 is `configure` clean, M2 is `corelink`.
+# Media is disabled at configure (wg:media stages ffmpeg 9.1 separately), so no
+# `ffmpeg` phase here. `png` (APNG libpng) and `tommath` are omitted: the
+# 2026.51.1 manifest dropped libpng[apng] and libtommath (issue #43); add them
+# back only if configure on the new tag still demands them.
+if [ "$1" = core ]; then
+	set -- toolchain deps icu lb skiafetch skiabuild pc configure corelink
+fi
+# Full native-chrome path (wg:chrome, run with HAIKU_UI=ON). Cranelift/WasmCompiler
+# phases are gone (removed upstream bc27e72565); the Rust Wasm / LibJS JIT checks
+# are wg:jit's and ride in on ladybird-wasm-haiku.patch.
 if [ "$1" = all ]; then
-	set -- toolchain deps png icu ffmpeg lb skiafetch skiabuild pc configure \
-		craneliftcheck build pdfjs wasmjit
+	set -- toolchain deps icu ffmpeg lb skiafetch skiabuild pc configure \
+		build pdfjs wasmjit
 fi
 test $# -gt 0 || { echo "usage: $0 <phase>... | all" >&2; exit 2; }
 
