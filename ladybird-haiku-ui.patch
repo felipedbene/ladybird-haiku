@@ -730,10 +730,10 @@ index 0000000..ffc942c
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..1109a260ea
+index 0000000000..cecaf7b23c
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,726 @@
+@@ -0,0 +1,946 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -754,7 +754,9 @@ index 0000000000..1109a260ea
 +
 +#include <AK/Vector.h>
 +
++#include <Alert.h>
 +#include <AppDefs.h>
++#include <Application.h>
 +#include <Button.h>
 +#include <CardLayout.h>
 +#include <Entry.h>
@@ -764,11 +766,13 @@ index 0000000000..1109a260ea
 +#include <LayoutBuilder.h>
 +#include <MenuItem.h>
 +#include <Menu.h>
++#include <MenuBar.h>
 +#include <MenuItem.h>
 +#include <MessageFilter.h>
 +#include <PopUpMenu.h>
 +#include <Screen.h>
 +#include <String.h>
++#include <StringView.h>
 +#include <TextControl.h>
 +#include <TextView.h>
 +
@@ -812,12 +816,19 @@ index 0000000000..1109a260ea
 +    BTextView* m_text_view { nullptr };
 +};
 +
++// Private window->window reply so a zoom change on the Core thread updates the toolbar indicator. Track 'M'.
++constexpr uint32 kMsgZoomChanged = four_cc('l', 'b', 'M', 'z');
++
 +}
 +
 +BrowserWindow::BrowserWindow(BRect frame, u64 model_id)
 +    : BWindow(frame, "Ladybird", B_DOCUMENT_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL, B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS)
 +    , m_model_id(model_id)
 +{
++    // Drop BWindow's built-in Command+W -> B_QUIT_REQUESTED before the menu bar attaches, so the File menu's
++    // "Close Tab" item can bind Command+W to closing the current tab (menu items register with the window on attach).
++    RemoveShortcut('W', B_COMMAND_KEY);
++
 +    m_tab_strip = new TabStrip();
 +    // Text labels, not icons: a generic, font-only toolbar that renders on any DeBeOS image. Words rather than
 +    // U+25C0/U+25B6, which Noto Sans (the default UI font) does not contain.
@@ -841,6 +852,13 @@ index 0000000000..1109a260ea
 +    m_location->SetMessage(nullptr);
 +    m_location->TextView()->AddFilter(new LocationKeyFilter(this, m_location->TextView()));
 +
++    // Zoom percentage, shown in the toolbar only while the page is not at 100%.
++    m_zoom_indicator = new BStringView("zoom", "");
++    m_zoom_indicator->SetToolTip("Page zoom");
++    m_zoom_indicator->Hide();
++
++    build_menu_bar();
++
 +    m_pages = new BCardLayout();
 +    auto* pages_view = new BView("pages", 0, m_pages);
 +
@@ -848,6 +866,7 @@ index 0000000000..1109a260ea
 +    // hide the whole bar as a unit (enter_fullscreen()) so the page fills the window, and show it again on exit.
 +    m_chrome = new BView("chrome", 0);
 +    BLayoutBuilder::Group<>(m_chrome, B_VERTICAL, 0)
++        .Add(m_menu_bar)
 +        .Add(m_tab_strip)
 +        .AddGroup(B_HORIZONTAL, B_USE_SMALL_SPACING)
 +            .SetInsets(B_USE_SMALL_SPACING, B_USE_SMALL_SPACING, B_USE_SMALL_SPACING, B_USE_SMALL_SPACING)
@@ -855,6 +874,7 @@ index 0000000000..1109a260ea
 +            .Add(m_forward_button)
 +            .Add(m_reload_button)
 +            .Add(m_location, 10.0f)
++            .Add(m_zoom_indicator)
 +            .Add(m_new_tab_button)
 +        .End();
 +
@@ -862,17 +882,185 @@ index 0000000000..1109a260ea
 +        .Add(m_chrome)
 +        .Add(pages_view, 1.0f);
 +
-+    // Command+W closes the current tab rather than the window (BWindow binds it to B_QUIT_REQUESTED by default,
-+    // src/kits/interface/Window.cpp:2829). Command+Q is left to BWindow, which forwards it to be_app.
-+    RemoveShortcut('W', B_COMMAND_KEY);
-+    AddShortcut('W', B_COMMAND_KEY, new BMessage(kMsgCloseCurrentTab));
-+    AddShortcut('T', B_COMMAND_KEY, new BMessage(kMsgNewTab));
-+    AddShortcut('L', B_COMMAND_KEY, new BMessage(kMsgFocusLocation));
-+    AddShortcut('R', B_COMMAND_KEY, new BMessage(kMsgReloadOrStop));
-+    // Back/forward from anywhere in the window, including the location field (in the page itself, Command+Left/Right
-+    // also reach LibWebView's Alt+arrow traversal through KeyMapping's Command -> Alt mapping).
-+    AddShortcut(B_LEFT_ARROW, B_COMMAND_KEY | B_SHIFT_KEY, new BMessage(kMsgBack));
-+    AddShortcut(B_RIGHT_ARROW, B_COMMAND_KEY | B_SHIFT_KEY, new BMessage(kMsgForward));
++    // The menu bar is the window's keyboard menu, and every browser command is a BMenuItem that registers its own
++    // Command-key shortcut with the window (build_menu_bar). The one shortcut a menu item cannot express is kept
++    // here: Command+= is an alias for the View menu's "Zoom In" (Command++), which needs Shift on most layouts.
++    SetKeyMenuBar(m_menu_bar);
++    AddShortcut('=', B_COMMAND_KEY, new BMessage(kMsgCmdZoomIn));
++}
++
++void BrowserWindow::build_menu_bar()
++{
++    m_menu_bar = new BMenuBar("menu bar");
++
++    auto add = [](BMenu* menu, char const* label, uint32 what, char shortcut = 0, uint32 modifiers = 0) {
++        menu->AddItem(new BMenuItem(label, new BMessage(what), shortcut, modifiers));
++    };
++
++    auto* file_menu = new BMenu("File");
++    add(file_menu, "New Tab", kMsgNewTab, 'T');
++    add(file_menu, "New Window", kMsgCmdNewWindow, 'N');
++    add(file_menu, "New Private Window", kMsgCmdNewPrivateWindow, 'N', B_SHIFT_KEY);
++    file_menu->AddSeparatorItem();
++    add(file_menu, "Open Location", kMsgFocusLocation, 'L');
++    file_menu->AddSeparatorItem();
++    add(file_menu, "Close Tab", kMsgCloseCurrentTab, 'W');
++    file_menu->AddSeparatorItem();
++    add(file_menu, "Print" B_UTF8_ELLIPSIS, kMsgCmdPrint, 'P');
++    file_menu->AddSeparatorItem();
++    auto* quit_item = new BMenuItem("Quit", new BMessage(B_QUIT_REQUESTED), 'Q');
++    quit_item->SetTarget(be_app);
++    file_menu->AddItem(quit_item);
++    m_menu_bar->AddItem(file_menu);
++
++    auto* edit_menu = new BMenu("Edit");
++    add(edit_menu, "Cut", B_CUT, 'X');
++    add(edit_menu, "Copy", B_COPY, 'C');
++    add(edit_menu, "Paste", B_PASTE, 'V');
++    add(edit_menu, "Select All", B_SELECT_ALL, 'A');
++    edit_menu->AddSeparatorItem();
++    add(edit_menu, "Find in Page" B_UTF8_ELLIPSIS, kMsgCmdFindInPage, 'F');
++    add(edit_menu, "Find Next", kMsgCmdFindNext, 'G');
++    add(edit_menu, "Find Previous", kMsgCmdFindPrevious, 'G', B_SHIFT_KEY);
++    edit_menu->AddSeparatorItem();
++    add(edit_menu, "Settings" B_UTF8_ELLIPSIS, kMsgCmdShowSettings, ',');
++    m_menu_bar->AddItem(edit_menu);
++
++    auto* view_menu = new BMenu("View");
++    add(view_menu, "Zoom In", kMsgCmdZoomIn, '+');
++    add(view_menu, "Zoom Out", kMsgCmdZoomOut, '-');
++    add(view_menu, "Reset Zoom", kMsgCmdZoomReset, '0');
++    view_menu->AddSeparatorItem();
++    add(view_menu, "View Source", kMsgCmdViewSource, 'U');
++    add(view_menu, "Developer Tools", kMsgCmdToggleDevTools, 'I', B_OPTION_KEY);
++    add(view_menu, "JavaScript Console", kMsgCmdShowConsole, 'J', B_OPTION_KEY);
++    view_menu->AddSeparatorItem();
++    add(view_menu, "Downloads", kMsgCmdShowDownloads, 'J');
++    m_menu_bar->AddItem(view_menu);
++
++    auto* history_menu = new BMenu("History");
++    add(history_menu, "Show All History", kMsgCmdShowHistory, 'Y');
++    add(history_menu, "Reopen Closed Tab", kMsgCmdReopenClosedTab, 'T', B_SHIFT_KEY);
++    m_menu_bar->AddItem(history_menu);
++
++    auto* bookmarks_menu = new BMenu("Bookmarks");
++    add(bookmarks_menu, "Add Bookmark", kMsgCmdAddBookmark, 'D');
++    add(bookmarks_menu, "Show Bookmarks", kMsgCmdShowBookmarks);
++    add(bookmarks_menu, "Show Bookmarks Bar", kMsgCmdToggleBookmarksBar, 'B', B_SHIFT_KEY);
++    m_menu_bar->AddItem(bookmarks_menu);
++
++    auto* go_menu = new BMenu("Go");
++    add(go_menu, "Back", kMsgBack, B_LEFT_ARROW, B_SHIFT_KEY);
++    add(go_menu, "Forward", kMsgForward, B_RIGHT_ARROW, B_SHIFT_KEY);
++    add(go_menu, "Reload", kMsgReloadOrStop, 'R');
++    go_menu->AddSeparatorItem();
++    add(go_menu, "Site Information", kMsgCmdSiteInfo);
++    m_menu_bar->AddItem(go_menu);
++
++    auto* help_menu = new BMenu("Help");
++    add(help_menu, "About Ladybird", kMsgCmdAbout);
++    m_menu_bar->AddItem(help_menu);
++}
++
++void BrowserWindow::open_new_window()
++{
++    Application::post_to_core([] {
++        Application::the().new_window({ WebView::Application::settings().new_tab_page_url() });
++    });
++}
++
++void BrowserWindow::show_about_box()
++{
++    auto* alert = new BAlert("About Ladybird",
++        "Ladybird\n\nAn independent web browser.\nNative Haiku (DeBeOS) front end.",
++        "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_INFO_ALERT);
++    alert->SetShortcut(0, B_ESCAPE);
++    alert->Go(nullptr); // asynchronous: the alert runs its own looper and deletes itself
++}
++
++// Cut/Copy/Paste/Select All act on whatever has key focus. The location field (a BTextView) handles the Interface
++// Kit's standard edit messages itself; when the page has focus the edit action is applied to the web content
++// through the engine, on the Core thread.
++void BrowserWindow::route_edit_command(uint32 command)
++{
++    if (auto* text_view = dynamic_cast<BTextView*>(CurrentFocus())) {
++        BMessage edit(command);
++        PostMessage(&edit, text_view);
++        return;
++    }
++    post_to_current_tab([command](Tab& tab) {
++        switch (command) {
++        case B_SELECT_ALL:
++            tab.view().select_all();
++            break;
++        case B_PASTE:
++            tab.view().paste_from_clipboard();
++            break;
++        case B_COPY:
++            tab.view().selected_text()->when_resolved([](auto& text) {
++                if (text.is_empty())
++                    return;
++                if (auto string = String::from_utf8(StringView { text.characters(), text.length() }); !string.is_error())
++                    WebView::Application::the().set_clipboard_text(string.release_value());
++            });
++            break;
++        case B_CUT:
++            tab.view().cut_selected_text()->when_resolved([](auto& text) {
++                if (text.is_empty())
++                    return;
++                if (auto string = String::from_utf8(StringView { text.characters(), text.length() }); !string.is_error())
++                    WebView::Application::the().set_clipboard_text(string.release_value());
++            });
++            break;
++        default:
++            break;
++        }
++    });
++}
++
++// Zoom is engine state (ViewImplementation::m_zoom_level), applied on the Core thread. After changing it the new
++// level is read back and posted to this window so the toolbar indicator and the tab's stored zoom stay in step.
++void BrowserWindow::adjust_zoom(ZoomAction action)
++{
++    if (!m_current_tab_id.has_value())
++        return;
++    auto tab_id = *m_current_tab_id;
++    BMessenger self(this);
++    post_to_tab(tab_id, [action, tab_id, self](Tab& tab) {
++        switch (action) {
++        case ZoomAction::In:
++            tab.view().zoom_in();
++            break;
++        case ZoomAction::Out:
++            tab.view().zoom_out();
++            break;
++        case ZoomAction::Reset:
++            tab.view().reset_zoom();
++            break;
++        }
++        BMessage update(kMsgZoomChanged);
++        update.AddUInt64("tab", tab_id);
++        update.AddDouble("zoom", tab.view().zoom_level());
++        self.SendMessage(&update);
++    });
++}
++
++void BrowserWindow::update_zoom_indicator(double zoom_level)
++{
++    if (m_zoom_indicator == nullptr)
++        return;
++    int percent = static_cast<int>(zoom_level * 100.0 + 0.5);
++    if (percent == 100) {
++        m_zoom_indicator->SetText("");
++        if (!m_zoom_indicator->IsHidden())
++            m_zoom_indicator->Hide();
++        return;
++    }
++    BString label;
++    label << percent << "%";
++    m_zoom_indicator->SetText(label.String());
++    if (m_zoom_indicator->IsHidden())
++        m_zoom_indicator->Show();
 +}
 +
 +BrowserWindow::~BrowserWindow()
@@ -998,6 +1186,7 @@ index 0000000000..1109a260ea
 +    m_back_button->SetEnabled(state.can_go_back);
 +    m_forward_button->SetEnabled(state.can_go_forward);
 +    m_reload_button->SetLabel(state.loading ? "Stop" : "Reload");
++    update_zoom_indicator(state.zoom_level);
 +}
 +
 +// Build and run the native <select> menu for a tab's page. It opens at the control -- screen coordinates derived
@@ -1436,6 +1625,37 @@ index 0000000000..1109a260ea
 +        post_to_current_tab([input = input.release_value()](Tab& tab) { tab.navigate_from_user_input(input); });
 +        return;
 +    }
++
++    // ---- Menu bar commands owned by this track ----
++    case kMsgCmdNewWindow:
++        open_new_window();
++        return;
++    case kMsgCmdAbout:
++        show_about_box();
++        return;
++    case kMsgCmdZoomIn:
++        adjust_zoom(ZoomAction::In);
++        return;
++    case kMsgCmdZoomOut:
++        adjust_zoom(ZoomAction::Out);
++        return;
++    case kMsgCmdZoomReset:
++        adjust_zoom(ZoomAction::Reset);
++        return;
++    case kMsgZoomChanged:
++        if (auto it = m_tabs.find(tab_id); it != m_tabs.end()) {
++            it->value.zoom_level = message->GetDouble("zoom", 1.0);
++            if (is_current)
++                update_zoom_indicator(it->value.zoom_level);
++        }
++        return;
++    case B_CUT:
++    case B_COPY:
++    case B_PASTE:
++    case B_SELECT_ALL:
++        route_edit_command(message->what);
++        return;
++
 +    default:
 +        BWindow::MessageReceived(message);
 +    }
@@ -1462,10 +1682,10 @@ index 0000000000..1109a260ea
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000000..a15d621f71
+index 0000000000..984ebd0717
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,121 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1489,6 +1709,8 @@ index 0000000000..a15d621f71
 +class BFilePanel;
 +class BRefFilter;
 +class BMenu;
++class BMenuBar;
++class BStringView;
 +class BTextControl;
 +
 +namespace Ladybird {
@@ -1514,6 +1736,7 @@ index 0000000000..a15d621f71
 +private:
 +    struct TabState {
 +        PageView* page_view { nullptr };
++        double zoom_level { 1.0 };
 +        ByteString title;
 +        ByteString url;
 +        bool can_go_back { false };
@@ -1541,15 +1764,25 @@ index 0000000000..a15d621f71
 +    void exit_fullscreen(u64 tab_id);
 +    void update_crash_overlay(TabState&);
 +
++    void build_menu_bar();
++    void open_new_window();
++    void show_about_box();
++    void route_edit_command(uint32 command);
++    enum class ZoomAction { In, Out, Reset };
++    void adjust_zoom(ZoomAction);
++    void update_zoom_indicator(double zoom_level);
++
 +    u64 m_model_id { 0 };
 +    Optional<u64> m_current_tab_id;
 +    HashMap<u64, TabState> m_tabs;
 +
 +    TabStrip* m_tab_strip { nullptr };
++    BMenuBar* m_menu_bar { nullptr };
 +    BButton* m_back_button { nullptr };
 +    BButton* m_forward_button { nullptr };
 +    BButton* m_reload_button { nullptr };
 +    BButton* m_new_tab_button { nullptr };
++    BStringView* m_zoom_indicator { nullptr };
 +    BTextControl* m_location { nullptr };
 +    BString m_last_location_text; // what set_location_text() last put in the field; anything else is the user's
 +    BCardLayout* m_pages { nullptr };
@@ -2358,10 +2591,10 @@ index 0000000..0da057d
 
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 0000000000..18d2b3e6d7
+index 0000000000..cea53ef4a1
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,112 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2447,6 +2680,30 @@ index 0000000000..18d2b3e6d7
 +    kMsgFrameReady = four_cc('l', 'b', 'F', 'r'),
 +    kMsgCursorChanged = four_cc('l', 'b', 'C', 'u'),
 +    kMsgUnhandledKey = four_cc('l', 'b', 'U', 'k'),   // the original B_KEY_DOWN fields ("bytes", "modifiers", ...), re-coded
++
++    // Shared browser commands (issue #7 P1/P2). One definition here; the menu bar sends them, the feature that
++    // owns each one handles it in BrowserWindow::MessageReceived. No payload unless noted.
++    kMsgCmdNewWindow = four_cc('l', 'b', 'm', 'W'),
++    kMsgCmdFindInPage = four_cc('l', 'b', 'm', 'F'),
++    kMsgCmdFindNext = four_cc('l', 'b', 'm', 'N'),
++    kMsgCmdFindPrevious = four_cc('l', 'b', 'm', 'P'),
++    kMsgCmdZoomIn = four_cc('l', 'b', 'm', '+'),
++    kMsgCmdZoomOut = four_cc('l', 'b', 'm', '-'),
++    kMsgCmdZoomReset = four_cc('l', 'b', 'm', '0'),
++    kMsgCmdShowDownloads = four_cc('l', 'b', 'm', 'D'),
++    kMsgCmdShowHistory = four_cc('l', 'b', 'm', 'H'),
++    kMsgCmdAddBookmark = four_cc('l', 'b', 'm', 'B'),
++    kMsgCmdShowBookmarks = four_cc('l', 'b', 'm', 'b'),
++    kMsgCmdToggleBookmarksBar = four_cc('l', 'b', 'm', 't'),
++    kMsgCmdShowSettings = four_cc('l', 'b', 'm', 'S'),
++    kMsgCmdPrint = four_cc('l', 'b', 'm', 'p'),
++    kMsgCmdViewSource = four_cc('l', 'b', 'm', 'v'),
++    kMsgCmdToggleDevTools = four_cc('l', 'b', 'm', 'd'),
++    kMsgCmdShowConsole = four_cc('l', 'b', 'm', 'c'),
++    kMsgCmdReopenClosedTab = four_cc('l', 'b', 'm', 'R'),
++    kMsgCmdNewPrivateWindow = four_cc('l', 'b', 'm', 'I'),
++    kMsgCmdSiteInfo = four_cc('l', 'b', 'm', 'i'),
++    kMsgCmdAbout = four_cc('l', 'b', 'm', 'A'),
 +};
 +
 +}
