@@ -422,6 +422,17 @@ phase_build() {
 		|| { echo "bin/headless-shot not produced -- build-package.sh will refuse" >&2; return 1; }
 }
 
+# Bundle the Mozilla pdf.js viewer into the resource tree. The engine renders
+# application/pdf inline (LibWeb/DOM/DocumentLoading.cpp -> load_pdf_document,
+# which MUST()s resource://ladybird/pdfjs/web/viewer.html); upstream fetches
+# those assets through the vcpkg overlay-port, which this recipe does not use, so
+# without this phase the asset is absent and every PDF crashes WebContent. Runs
+# after `build` so share/Lagom/ exists and the packaged hpkg ships the viewer.
+phase_pdfjs() {
+	sh "$RECIPE/scripts/install-pdfjs.sh" \
+		"/boot/home/lb/$BUILDDIR/share/Lagom/ladybird/pdfjs"
+}
+
 # Run the WASM Cranelift JIT, having asserted in phase_craneliftcheck that it is
 # in the graph. The graph check catches the switch regressing; this catches the
 # JIT regressing -- a bridge that compiles and links but emits nothing, or a
@@ -499,7 +510,7 @@ run_phase() {
 
 if [ "$1" = all ]; then
 	set -- toolchain deps png icu ffmpeg lb skiafetch skiabuild pc configure \
-		craneliftcheck build wasmjit
+		craneliftcheck build pdfjs wasmjit
 fi
 test $# -gt 0 || { echo "usage: $0 <phase>... | all" >&2; exit 2; }
 
