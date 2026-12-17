@@ -730,7 +730,7 @@ index 0000000..ffc942c
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 00000000000..cecaf7b23c0
+index 0000000000..cecaf7b23c
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
 @@ -0,0 +1,946 @@
@@ -1682,7 +1682,7 @@ index 00000000000..cecaf7b23c0
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 00000000000..984ebd0717c
+index 0000000000..984ebd0717
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
 @@ -0,0 +1,121 @@
@@ -2588,6 +2588,7 @@ index 0000000..0da057d
 +	$"BA3CBBD1BA6DBB70BAB7BB3CBB1BBB3CBB97BB70BC26BBD1BCC8BC61BD78BD15"
 +	$"BE34BDE8BEF8BECF030A000100000A010101000A020102100117822204"
 +};
+
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
 index 0000000000..cea53ef4a1
