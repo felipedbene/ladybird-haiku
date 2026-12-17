@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 8fa606d..6d86536 100644
+index 8fa606df0aa..6d865363c19 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -132,7 +132,7 @@ if (NOT (ENABLE_FUZZERS OR ENABLE_COMPILER_EXPLORER_BUILD OR ANDROID OR IOS))
@@ -27,7 +27,7 @@ index 8fa606d..6d86536 100644
      endif()
  endif()
 diff --git a/Libraries/LibCore/LocalServer.cpp b/Libraries/LibCore/LocalServer.cpp
-index 34a9426..295ffba 100644
+index 34a9426c4d4..295ffba9aca 100644
 --- a/Libraries/LibCore/LocalServer.cpp
 +++ b/Libraries/LibCore/LocalServer.cpp
 @@ -73,7 +73,7 @@ bool LocalServer::listen(ByteString const& address)
@@ -54,7 +54,7 @@ index 34a9426..295ffba 100644
      rc = ::listen(m_fd, 5);
      if (rc < 0) {
 diff --git a/Libraries/LibWebView/Process.cpp b/Libraries/LibWebView/Process.cpp
-index eb211c2..fc12053 100644
+index eb211c2f8fe..fc12053ca8b 100644
 --- a/Libraries/LibWebView/Process.cpp
 +++ b/Libraries/LibWebView/Process.cpp
 @@ -341,7 +341,7 @@ ErrorOr<int> Process::create_ipc_socket(ByteString const& socket_path)
@@ -79,7 +79,7 @@ index eb211c2..fc12053 100644
  
      return socket_fd;
 diff --git a/Meta/CMake/cmake_options.cmake b/Meta/CMake/cmake_options.cmake
-index d290b5b..7ce8d7a 100644
+index d290b5b2d6e..7ce8d7a6d0f 100644
 --- a/Meta/CMake/cmake_options.cmake
 +++ b/Meta/CMake/cmake_options.cmake
 @@ -22,7 +22,24 @@ else()
@@ -109,7 +109,7 @@ index d290b5b..7ce8d7a 100644
  option(ENABLE_INSTALL_FREEDESKTOP_FILES "Enable installing .desktop and .service files" ${freedesktop_files_default})
  option(LADYBIRD_ENABLE_CPPTRACE "Enable use of cpptrace as the default library for stacktraces. If not available falls back to backtrace.h" ON)
 diff --git a/UI/CMakeLists.txt b/UI/CMakeLists.txt
-index 605ee37..82ea00d 100644
+index 605ee377848..82ea00dfbce 100644
 --- a/UI/CMakeLists.txt
 +++ b/UI/CMakeLists.txt
 @@ -49,6 +49,8 @@ endfunction()
@@ -123,10 +123,10 @@ index 605ee37..82ea00d 100644
  endif()
 diff --git a/UI/Haiku/Application.cpp b/UI/Haiku/Application.cpp
 new file mode 100644
-index 0000000000..204e832714
+index 00000000000..7c3c0a47986
 --- /dev/null
 +++ b/UI/Haiku/Application.cpp
-@@ -0,0 +1,485 @@
+@@ -0,0 +1,530 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -134,6 +134,8 @@ index 0000000000..204e832714
 + */
 +
 +#include <LibCore/EventLoop.h>
++#include <LibCore/Process.h>
++#include <LibCore/System.h>
 +#include <LibWebView/BrowsingSession.h>
 +#include <LibWebView/FileDownloader.h>
 +#include <LibWebView/ProcessManager.h>
@@ -314,11 +316,11 @@ index 0000000000..204e832714
 +    m_be_application_thread = -1;
 +}
 +
-+WindowModel& Application::new_window(Vector<URL::URL> const& initial_urls, Optional<Web::HTML::PreparedNavigationDescriptor> initial_navigation)
++WindowModel& Application::new_window(Vector<URL::URL> const& initial_urls, Optional<Web::HTML::PreparedNavigationDescriptor> initial_navigation, WebView::IsPrivate is_private)
 +{
 +    VERIFY(is_core_thread());
 +    auto id = m_next_window_id++;
-+    auto model = WindowModel::create(id);
++    auto model = WindowModel::create(id, is_private);
 +    auto& model_ref = *model;
 +    m_windows.set(id, move(model));
 +    m_window_activation_order.append(id);
@@ -366,9 +368,28 @@ index 0000000000..204e832714
 +{
 +    VERIFY(is_core_thread());
 +    m_window_activation_order.remove_all_matching([id](u64 candidate) { return candidate == id; });
++    // Note whether the window that is going away was private, before the model is taken.
++    bool closed_was_private = false;
++    if (auto* model = window_model(id))
++        closed_was_private = model->is_private() == WebView::IsPrivate::Yes;
 +    // The model may be the caller; destroy it on the next turn of the loop, after its stack frame is gone.
 +    if (auto model = m_windows.take(id); model.has_value())
 +        Core::deferred_invoke([model = model.release_value()] { });
++
++    // When the last private window closes, drop the ephemeral session so cookies/storage set in it cannot be
++    // picked up by a private window opened later. The views own the session until their deferred deletion above,
++    // so the in-memory jars are released once those views are gone.
++    if (closed_was_private) {
++        bool any_private_left = false;
++        for (auto const& entry : m_windows) {
++            if (entry.value->is_private() == WebView::IsPrivate::Yes) {
++                any_private_left = true;
++                break;
++            }
++        }
++        if (!any_private_left)
++            reset_private_browsing_session();
++    }
 +
 +    // Closing the last window ends the process, as Qt's quit-on-last-window does.
 +    if (m_windows.is_empty())
@@ -499,10 +520,9 @@ index 0000000000..204e832714
 +        window->new_tab_from_url(url, Web::HTML::ActivateTab::No);
 +}
 +
-+// Private windows are not offered (supports_private_browsing_windows() stays false), so IsPrivate is ignored.
-+void Application::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate)
++void Application::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate is_private)
 +{
-+    new_window({ url });
++    new_window({ url }, {}, is_private);
 +}
 +
 +void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab) const
@@ -514,9 +534,34 @@ index 0000000000..204e832714
 +    const_cast<Application&>(*this).new_window({}, move(navigation));
 +}
 +
-+void Application::open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate)
++void Application::open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate is_private)
 +{
-+    new_window({}, move(navigation));
++    new_window({}, move(navigation), is_private);
++}
++
++// Launch a separate Ladybird bound to a named profile. The child re-execs this same binary with --profile; the
++// engine resolves the profile's own config/data directories and, through BrowserProcess coordination, either owns
++// the profile (first launch) or hands its URL to the process that already does. Fire-and-forget: the child is an
++// independent browser process, not one of our IPC helpers.
++void Application::launch_profile_window(ByteString profile_name)
++{
++    VERIFY(is_core_thread());
++    profile_name = ByteString { StringView { profile_name }.trim_whitespace() };
++    if (profile_name.is_empty())
++        return;
++
++    auto executable = Core::System::current_executable_path();
++    if (executable.is_error()) {
++        warnln("Ladybird: cannot find own executable to open a profile window: {}", executable.error());
++        return;
++    }
++
++    Vector<ByteString> arguments;
++    arguments.append("--profile");
++    arguments.append(profile_name);
++    arguments.append("about:newtab");
++    if (auto process = Core::Process::spawn(executable.value(), arguments.span()); process.is_error())
++        warnln("Ladybird: could not launch profile '{}': {}", profile_name, process.error());
 +}
 +
 +void Application::display_error_dialog(StringView error_message) const
@@ -614,10 +659,10 @@ index 0000000000..204e832714
 +}
 diff --git a/UI/Haiku/Application.h b/UI/Haiku/Application.h
 new file mode 100644
-index 0000000..ffc942c
+index 00000000000..4eb8c47c81c
 --- /dev/null
 +++ b/UI/Haiku/Application.h
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,119 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -672,7 +717,12 @@ index 0000000..ffc942c
 +    void stop_haiku_application();
 +
 +    // [C] Window bookkeeping.
-+    WindowModel& new_window(Vector<URL::URL> const& initial_urls, Optional<Web::HTML::PreparedNavigationDescriptor> initial_navigation = {});
++    WindowModel& new_window(Vector<URL::URL> const& initial_urls, Optional<Web::HTML::PreparedNavigationDescriptor> initial_navigation = {}, WebView::IsPrivate = WebView::IsPrivate::No);
++
++    // [C] Profiles (issue #7): launch a separate Ladybird process bound to a named profile. The engine gives each
++    // profile its own config + data directory and routes it to its own process by profile identity
++    // (LibWebView/Application.cpp --profile). An empty or whitespace-only name is ignored.
++    void launch_profile_window(ByteString profile_name);
 +    WindowModel* window_model(u64 id);
 +    WindowModel* active_window_if_any() const;
 +    void set_active_window(u64 id);
@@ -694,6 +744,10 @@ index 0000000..ffc942c
 +    void begin_shutdown();
 +
 +    virtual void create_platform_options(WebView::BrowserOptions&, WebView::RequestServerOptions&, WebView::WebContentOptions&) override;
++
++    // Private browsing is real here: each private window's views take the engine's ephemeral session (in-memory
++    // cookie/storage/HSTS/favicon jars, history disabled), isolated from the on-disk default session.
++    virtual bool supports_private_browsing_windows() const override { return true; }
 +
 +    virtual Optional<WebView::ViewImplementation&> active_web_view() const override;
 +    virtual Vector<WebView::ViewImplementation&> active_window_web_views() const override;
@@ -730,10 +784,10 @@ index 0000000..ffc942c
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..6008a2b287
+index 00000000000..3e306b376ed
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,748 @@
+@@ -0,0 +1,793 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -748,6 +802,7 @@ index 0000000000..6008a2b287
 +#include <UI/Haiku/Dialogs.h>
 +#include <UI/Haiku/Messages.h>
 +#include <UI/Haiku/PageView.h>
++#include <UI/Haiku/ProfilePrompt.h>
 +#include <UI/Haiku/Tab.h>
 +#include <UI/Haiku/TabStrip.h>
 +#include <UI/Haiku/WindowModel.h>
@@ -759,6 +814,7 @@ index 0000000000..6008a2b287
 +#include <CardLayout.h>
 +#include <Entry.h>
 +#include <FilePanel.h>
++#include <Font.h>
 +#include <Path.h>
 +#include <GroupView.h>
 +#include <LayoutBuilder.h>
@@ -769,6 +825,7 @@ index 0000000000..6008a2b287
 +#include <PopUpMenu.h>
 +#include <Screen.h>
 +#include <String.h>
++#include <StringView.h>
 +#include <TextControl.h>
 +#include <TextView.h>
 +
@@ -814,9 +871,10 @@ index 0000000000..6008a2b287
 +
 +}
 +
-+BrowserWindow::BrowserWindow(BRect frame, u64 model_id)
-+    : BWindow(frame, "Ladybird", B_DOCUMENT_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL, B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS)
++BrowserWindow::BrowserWindow(BRect frame, u64 model_id, bool is_private)
++    : BWindow(frame, is_private ? "Ladybird (Private)" : "Ladybird", B_DOCUMENT_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL, B_AUTO_UPDATE_SIZE_LIMITS | B_ASYNCHRONOUS_CONTROLS)
 +    , m_model_id(model_id)
++    , m_is_private(is_private)
 +{
 +    m_tab_strip = new TabStrip();
 +    // Text labels, not icons: a generic, font-only toolbar that renders on any DeBeOS image. Words rather than
@@ -847,15 +905,26 @@ index 0000000000..6008a2b287
 +    // The tab strip and the toolbar together are the chrome. Wrapping them in one view lets the Fullscreen API
 +    // hide the whole bar as a unit (enter_fullscreen()) so the page fills the window, and show it again on exit.
 +    m_chrome = new BView("chrome", 0);
-+    BLayoutBuilder::Group<>(m_chrome, B_VERTICAL, 0)
-+        .Add(m_tab_strip)
-+        .AddGroup(B_HORIZONTAL, B_USE_SMALL_SPACING)
-+            .SetInsets(B_USE_SMALL_SPACING, B_USE_SMALL_SPACING, B_USE_SMALL_SPACING, B_USE_SMALL_SPACING)
-+            .Add(m_back_button)
-+            .Add(m_forward_button)
-+            .Add(m_reload_button)
-+            .Add(m_location, 10.0f)
-+            .Add(m_new_tab_button)
++    auto chrome_layout = BLayoutBuilder::Group<>(m_chrome, B_VERTICAL, 0);
++    chrome_layout.Add(m_tab_strip);
++    auto toolbar = chrome_layout.AddGroup(B_HORIZONTAL, B_USE_SMALL_SPACING);
++    toolbar.SetInsets(B_USE_SMALL_SPACING, B_USE_SMALL_SPACING, B_USE_SMALL_SPACING, B_USE_SMALL_SPACING);
++    // A private window carries a clear, font-safe marker at the head of the toolbar (in addition to the window
++    // title), coloured to stand apart from the chrome.
++    if (m_is_private) {
++        auto* badge = new BStringView("private_badge", "Private");
++        BFont badge_font(be_bold_font);
++        badge->SetFont(&badge_font);
++        rgb_color private_accent = { 150, 36, 170, 255 }; // purple, the conventional private-browsing accent
++        badge->SetHighColor(private_accent);
++        badge->SetExplicitMaxSize(BSize(badge->PreferredSize().width, B_SIZE_UNSET));
++        toolbar.Add(badge);
++    }
++    toolbar.Add(m_back_button)
++        .Add(m_forward_button)
++        .Add(m_reload_button)
++        .Add(m_location, 10.0f)
++        .Add(m_new_tab_button)
 +        .End();
 +
 +    BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
@@ -873,6 +942,9 @@ index 0000000000..6008a2b287
 +    // also reach LibWebView's Alt+arrow traversal through KeyMapping's Command -> Alt mapping).
 +    AddShortcut(B_LEFT_ARROW, B_COMMAND_KEY | B_SHIFT_KEY, new BMessage(kMsgBack));
 +    AddShortcut(B_RIGHT_ARROW, B_COMMAND_KEY | B_SHIFT_KEY, new BMessage(kMsgForward));
++
++    // Profiles (issue #7, this track's own shortcut, not a shared kMsgCmd*): open a window in a named profile.
++    AddShortcut('M', B_COMMAND_KEY | B_SHIFT_KEY, new BMessage(kMsgShowProfilePrompt));
 +
 +    // Shared command shortcuts (issue #7). The menu bar takes these over as BMenuItem shortcuts and removes this
 +    // block; until then they let each feature be driven from the keyboard.
@@ -1015,11 +1087,22 @@ index 0000000000..6008a2b287
 +        title = "Ladybird";
 +    else
 +        title << state.title.characters() << " - Ladybird"; // the Qt chrome's format (UI/Qt/BrowserWindow.cpp:938-944)
++    if (m_is_private)
++        title << " (Private)"; // keep the private marker in the title after a page sets its own title
 +    SetTitle(title.String());
 +    set_location_text(state.url);
 +    m_back_button->SetEnabled(state.can_go_back);
 +    m_forward_button->SetEnabled(state.can_go_forward);
 +    m_reload_button->SetLabel(state.loading ? "Stop" : "Reload");
++}
++
++// Open the small modal that asks for a profile name. On OK it posts kMsgNewProfileWindow back here, which the
++// Core thread turns into a separate Ladybird process bound to that profile (Application::launch_profile_window).
++void BrowserWindow::open_profile_prompt()
++{
++    auto* prompt = new ProfilePrompt(BMessenger(this));
++    prompt->CenterIn(Frame());
++    prompt->Show();
 +}
 +
 +// Build and run the native <select> menu for a tab's page. It opens at the control -- screen coordinates derived
@@ -1458,6 +1541,22 @@ index 0000000000..6008a2b287
 +        post_to_current_tab([input = input.release_value()](Tab& tab) { tab.navigate_from_user_input(input); });
 +        return;
 +    }
++
++    // ---- Private windows and profiles (issue #7) ----
++    case kMsgCmdNewPrivateWindow:
++        // Shared command owned by this track: open a new window whose views use the engine's ephemeral session.
++        Application::post_to_core([] {
++            Application::the().new_window({ WebView::Application::settings().new_tab_page_url() }, {}, WebView::IsPrivate::Yes);
++        });
++        return;
++    case kMsgShowProfilePrompt:
++        open_profile_prompt();
++        return;
++    case kMsgNewProfileWindow: {
++        ByteString name { message->GetString("profile", "") };
++        Application::post_to_core([name = move(name)]() mutable { Application::the().launch_profile_window(move(name)); });
++        return;
++    }
 +    default:
 +        BWindow::MessageReceived(message);
 +    }
@@ -1484,10 +1583,10 @@ index 0000000000..6008a2b287
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000000..a15d621f71
+index 00000000000..70462fc1292
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,110 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1526,7 +1625,7 @@ index 0000000000..a15d621f71
 +// update arrives as a BMessage from the WindowModel.
 +class BrowserWindow final : public BWindow {
 +public:
-+    BrowserWindow(BRect frame, u64 model_id);
++    BrowserWindow(BRect frame, u64 model_id, bool is_private = false);
 +    virtual ~BrowserWindow() override;
 +
 +    virtual void MessageReceived(BMessage*) override;
@@ -1562,8 +1661,10 @@ index 0000000000..a15d621f71
 +    void enter_fullscreen(u64 tab_id);
 +    void exit_fullscreen(u64 tab_id);
 +    void update_crash_overlay(TabState&);
++    void open_profile_prompt(); // the "open window in profile" name prompt (profiles, #7)
 +
 +    u64 m_model_id { 0 };
++    bool m_is_private { false }; // a private-browsing window: carries a visual marker and an ephemeral session
 +    Optional<u64> m_current_tab_id;
 +    HashMap<u64, TabState> m_tabs;
 +
@@ -1598,10 +1699,10 @@ index 0000000000..a15d621f71
 +}
 diff --git a/UI/Haiku/CMakeLists.txt b/UI/Haiku/CMakeLists.txt
 new file mode 100644
-index 0000000000..f44302fb5e
+index 00000000000..8e81568a8bf
 --- /dev/null
 +++ b/UI/Haiku/CMakeLists.txt
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,52 @@
 +# Native Haiku (DeBeOS) chrome for Ladybird.
 +#
 +# Threading model, which every file here follows (see Application.h):
@@ -1618,6 +1719,7 @@ index 0000000000..f44302fb5e
 +    GeolocationProviderHaiku.cpp
 +    KeyMapping.cpp
 +    PageView.cpp
++    ProfilePrompt.cpp
 +    Tab.cpp
 +    TabStrip.cpp
 +    WebViewBridge.cpp
@@ -1653,9 +1755,121 @@ index 0000000000..f44302fb5e
 +    COMMAND "${HAIKU_XRES_EXECUTABLE}" -o "$<TARGET_FILE:ladybird>" "${ladybird_haiku_rsrc}"
 +    VERBATIM
 +)
+diff --git a/UI/Haiku/CrashOverlay.cpp b/UI/Haiku/CrashOverlay.cpp
+new file mode 100644
+index 00000000000..67a528d3677
+--- /dev/null
++++ b/UI/Haiku/CrashOverlay.cpp
+@@ -0,0 +1,65 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/CrashOverlay.h>
++
++#include <Button.h>
++#include <Font.h>
++#include <LayoutBuilder.h>
++#include <StringView.h>
++
++namespace Ladybird {
++
++CrashOverlay::CrashOverlay(BMessage* reload_message)
++    : BView("crash overlay", B_WILL_DRAW | B_FRAME_EVENTS)
++{
++    // Opaque panel colour: the crashed tab's last web frame stays in the backing store underneath, so the overlay
++    // has to cover it rather than compositing over it.
++    SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
++
++    auto* heading = new BStringView("heading", "This page has crashed.");
++    BFont heading_font(be_bold_font);
++    heading_font.SetSize(heading_font.Size() * 1.4f);
++    heading->SetFont(&heading_font);
++    heading->SetAlignment(B_ALIGN_CENTER);
++
++    m_url_label = new BStringView("url", "");
++    m_url_label->SetAlignment(B_ALIGN_CENTER);
++    m_url_label->SetHighUIColor(B_PANEL_TEXT_COLOR, B_DISABLED_LABEL_TINT);
++
++    auto* message = new BStringView("message", "You can reload it to try again.");
++    message->SetAlignment(B_ALIGN_CENTER);
++
++    m_reload_button = new BButton("reload", "Reload", reload_message);
++
++    // Centred both ways: glue on every side of a fixed centre column.
++    BLayoutBuilder::Group<>(this, B_VERTICAL)
++        .SetInsets(B_USE_WINDOW_SPACING)
++        .AddGlue()
++        .AddGroup(B_HORIZONTAL)
++            .AddGlue()
++            .AddGroup(B_VERTICAL, B_USE_SMALL_SPACING)
++                .Add(heading)
++                .Add(m_url_label)
++                .Add(message)
++                .AddStrut(B_USE_DEFAULT_SPACING)
++                .AddGroup(B_HORIZONTAL)
++                    .AddGlue()
++                    .Add(m_reload_button)
++                    .AddGlue()
++                .End()
++            .End()
++            .AddGlue()
++        .End()
++        .AddGlue();
++}
++
++void CrashOverlay::set_failed_url(char const* url)
++{
++    m_url_label->SetText(url != nullptr ? url : "");
++}
++
++}
+diff --git a/UI/Haiku/CrashOverlay.h b/UI/Haiku/CrashOverlay.h
+new file mode 100644
+index 00000000000..69d4cbf7e83
+--- /dev/null
++++ b/UI/Haiku/CrashOverlay.h
+@@ -0,0 +1,35 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <View.h>
++
++class BButton;
++class BMessage;
++class BStringView;
++
++namespace Ladybird {
++
++// The crash screen shown over a tab whose WebContent process has died. [W] only: a plain BView the window parents
++// to the crashed tab's PageView and sizes to it, so it hides the abandoned last frame. In the non-headless path
++// LibWebView draws no crash page of its own; it abandons the page and reports the state through
++// on_crash_overlay_state_change (ViewImplementation.cpp set_crash_state), so the chrome owns the overlay, the way
++// UI/Qt's WebContentView does. The Reload button posts kMsgReloadOrStop to the window, whose handler reloads the
++// current tab -- ViewImplementation::reload() retries the navigation the crash cut short.
++class CrashOverlay final : public BView {
++public:
++    // reload_message is posted to the window when Reload is pressed; the BButton takes ownership of it.
++    explicit CrashOverlay(BMessage* reload_message);
++
++    void set_failed_url(char const* url);
++
++private:
++    BStringView* m_url_label { nullptr };
++    BButton* m_reload_button { nullptr };
++};
++
++}
 diff --git a/UI/Haiku/Dialogs.cpp b/UI/Haiku/Dialogs.cpp
 new file mode 100644
-index 0000000000..3b65d4bcc6
+index 00000000000..3b65d4bcc69
 --- /dev/null
 +++ b/UI/Haiku/Dialogs.cpp
 @@ -0,0 +1,363 @@
@@ -2024,7 +2238,7 @@ index 0000000000..3b65d4bcc6
 +}
 diff --git a/UI/Haiku/Dialogs.h b/UI/Haiku/Dialogs.h
 new file mode 100644
-index 0000000000..37c91f19a4
+index 00000000000..37c91f19a42
 --- /dev/null
 +++ b/UI/Haiku/Dialogs.h
 @@ -0,0 +1,39 @@
@@ -2067,9 +2281,194 @@ index 0000000000..37c91f19a4
 +FilePicker show_file_picker(BMessenger target, BMessage const& request);
 +
 +}
+diff --git a/UI/Haiku/GeolocationProviderHaiku.cpp b/UI/Haiku/GeolocationProviderHaiku.cpp
+new file mode 100644
+index 00000000000..b0bcbad05eb
+--- /dev/null
++++ b/UI/Haiku/GeolocationProviderHaiku.cpp
+@@ -0,0 +1,112 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/Application.h>
++#include <UI/Haiku/Dialogs.h>
++#include <UI/Haiku/GeolocationProviderHaiku.h>
++
++#include <Application.h>
++
++namespace Ladybird {
++
++GeolocationProviderHaiku* GeolocationProviderHaiku::s_instance = nullptr;
++
++ErrorOr<NonnullOwnPtr<GeolocationProviderHaiku>> GeolocationProviderHaiku::create()
++{
++    return adopt_own(*new GeolocationProviderHaiku);
++}
++
++GeolocationProviderHaiku::GeolocationProviderHaiku()
++{
++    s_instance = this;
++}
++
++GeolocationProviderHaiku::~GeolocationProviderHaiku()
++{
++    if (s_instance == this)
++        s_instance = nullptr;
++}
++
++// Put an allow/deny prompt on screen and remember the request until the user answers. The BAlert replies to the
++// BApplication (be_app), which routes the answer back here on the Core thread via resolve().
++u64 GeolocationProviderHaiku::begin_prompt(SuccessCallback on_success, ErrorCallback on_error)
++{
++    VERIFY(Application::is_core_thread());
++    auto id = m_next_id++;
++    auto panel = show_geolocation(BMessenger(be_app), 0, id, "", "A site wants to use your location.");
++    m_requests.set(id, Request { move(on_success), move(on_error), panel });
++    return id;
++}
++
++ErrorOr<GeolocationProviderHaiku::RequestId, Core::GeolocationError> GeolocationProviderHaiku::request_current_position(SuccessCallback on_success, ErrorCallback on_error)
++{
++    return begin_prompt(move(on_success), move(on_error));
++}
++
++ErrorOr<GeolocationProviderHaiku::WatchId, Core::GeolocationError> GeolocationProviderHaiku::start_watching_position(SuccessCallback on_success, ErrorCallback on_error)
++{
++    // Haiku serves no position updates, so a watch resolves once from the prompt and then holds; stop_watching_position
++    // takes any still-open prompt down.
++    return begin_prompt(move(on_success), move(on_error));
++}
++
++void GeolocationProviderHaiku::cancel_current_position_request(RequestId id)
++{
++    dismiss(id);
++}
++
++void GeolocationProviderHaiku::stop_watching_position(WatchId id)
++{
++    dismiss(id);
++}
++
++// The page withdrew the request: forget it and take any open prompt down. No callback is invoked -- nothing is waiting.
++void GeolocationProviderHaiku::dismiss(u64 id)
++{
++    VERIFY(Application::is_core_thread());
++    auto request = m_requests.take(id);
++    if (!request.has_value())
++        return;
++    if (request->panel.IsValid())
++        request->panel.SendMessage(B_QUIT_REQUESTED);
++}
++
++void GeolocationProviderHaiku::resolve(u64 id, bool allowed)
++{
++    VERIFY(Application::is_core_thread());
++    auto request = m_requests.take(id);
++    if (!request.has_value())
++        return;
++
++    if (!allowed) {
++        request->on_error(Core::GeolocationError { Core::GeolocationError::Type::PermissionDenied, "The user denied permission to use your location"_string });
++        return;
++    }
++
++    // Permission granted. Haiku has no location sensor, and the engine's native-provider success path discards the
++    // coordinates a provider returns (LibWeb Geolocation.cpp acquire_position_from_page, upstream FIXME), so there is
++    // no real position to deliver -- report it cleanly rather than inventing one.
++    request->on_error(Core::GeolocationError { Core::GeolocationError::Type::PositionUnavailable, "No location source is available on this system"_string });
++}
++
++static ErrorOr<NonnullOwnPtr<Core::GeolocationProvider>> create_geolocation_provider_haiku()
++{
++    return GeolocationProviderHaiku::create();
++}
++
++static bool is_haiku_geolocation_available()
++{
++    // There is no sensor, but the native consent prompt makes geolocation usable, so the feature is offered rather than
++    // hidden. Without this, WebView::Settings forces geolocation off and every request is denied unseen.
++    return true;
++}
++
++void install_haiku_geolocation_provider()
++{
++    Core::GeolocationProvider::set_provider_functions(create_geolocation_provider_haiku, is_haiku_geolocation_available);
++}
++
++}
+diff --git a/UI/Haiku/GeolocationProviderHaiku.h b/UI/Haiku/GeolocationProviderHaiku.h
+new file mode 100644
+index 00000000000..f75875c77a4
+--- /dev/null
++++ b/UI/Haiku/GeolocationProviderHaiku.h
+@@ -0,0 +1,61 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/HashMap.h>
++#include <AK/NonnullOwnPtr.h>
++#include <LibCore/GeolocationProvider.h>
++
++#include <Messenger.h>
++
++namespace Ladybird {
++
++// Geolocation for the native Haiku chrome. Haiku has no system location service, so this provider does not read a
++// sensor: it reports itself available (so WebView::Settings can enable geolocation at all -- Settings gates the
++// feature on Core::GeolocationProvider::is_available()), gathers the user's consent through a native allow/deny
++// BAlert, and then answers POSITION_UNAVAILABLE on allow (there is no location source) or PERMISSION_DENIED on deny.
++// Mirrors the per-UI provider pattern of UI/Qt/GeolocationProviderQt.
++//
++// Threading: request/cancel run on the Core thread (WebView::Application calls the provider there). The BAlert is
++// asynchronous and replies to the BApplication, which hands the answer back to the Core thread through
++// Application::post_to_core before resolve() invokes the stored callbacks.
++class GeolocationProviderHaiku final : public Core::GeolocationProvider {
++public:
++    AK_ALLOC_WITH_KMALLOC;
++
++    static ErrorOr<NonnullOwnPtr<GeolocationProviderHaiku>> create();
++    GeolocationProviderHaiku();
++    virtual ~GeolocationProviderHaiku() override;
++
++    virtual ErrorOr<RequestId, Core::GeolocationError> request_current_position(SuccessCallback, ErrorCallback) override;
++    virtual void cancel_current_position_request(RequestId) override;
++    virtual ErrorOr<WatchId, Core::GeolocationError> start_watching_position(SuccessCallback, ErrorCallback) override;
++    virtual void stop_watching_position(WatchId) override;
++
++    // The BApplication posts the prompt's answer here through Application::post_to_core, so it runs on the Core thread.
++    void resolve(u64 id, bool allowed);
++
++    // Set to the live provider for the BApplication reply handler to reach; cleared on destruction.
++    static GeolocationProviderHaiku* s_instance;
++
++private:
++    struct Request {
++        SuccessCallback on_success;
++        ErrorCallback on_error;
++        BMessenger panel; // the open BAlert, so a cancel can take it down
++    };
++
++    u64 begin_prompt(SuccessCallback, ErrorCallback);
++    void dismiss(u64 id);
++
++    HashMap<u64, Request> m_requests;
++    u64 m_next_id { 1 };
++};
++
++void install_haiku_geolocation_provider();
++
++}
 diff --git a/UI/Haiku/KeyMapping.cpp b/UI/Haiku/KeyMapping.cpp
 new file mode 100644
-index 0000000..bb7672e
+index 00000000000..bb7672eb8a5
 --- /dev/null
 +++ b/UI/Haiku/KeyMapping.cpp
 @@ -0,0 +1,183 @@
@@ -2258,7 +2657,7 @@ index 0000000..bb7672e
 +}
 diff --git a/UI/Haiku/KeyMapping.h b/UI/Haiku/KeyMapping.h
 new file mode 100644
-index 0000000..b97bda5
+index 00000000000..b97bda52229
 --- /dev/null
 +++ b/UI/Haiku/KeyMapping.h
 @@ -0,0 +1,47 @@
@@ -2311,7 +2710,7 @@ index 0000000..b97bda5
 +}
 diff --git a/UI/Haiku/Ladybird.rdef b/UI/Haiku/Ladybird.rdef
 new file mode 100644
-index 0000000..0da057d
+index 00000000000..7d560906ec4
 --- /dev/null
 +++ b/UI/Haiku/Ladybird.rdef
 @@ -0,0 +1,62 @@
@@ -2377,13 +2776,12 @@ index 0000000..0da057d
 +	$"BA3CBBD1BA6DBB70BAB7BB3CBB1BBB3CBB97BB70BC26BBD1BCC8BC61BD78BD15"
 +	$"BE34BDE8BEF8BECF030A000100000A010101000A020102100117822204"
 +};
-
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 0000000000..cea53ef4a1
+index 00000000000..d89281046e5
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,116 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2493,12 +2891,16 @@ index 0000000000..cea53ef4a1
 +    kMsgCmdNewPrivateWindow = four_cc('l', 'b', 'm', 'I'),
 +    kMsgCmdSiteInfo = four_cc('l', 'b', 'm', 'i'),
 +    kMsgCmdAbout = four_cc('l', 'b', 'm', 'A'),
++
++    // Profiles track (issue #7 P2). Private codes in this track's namespace byte 'q'; BrowserWindow-internal.
++    kMsgShowProfilePrompt = four_cc('l', 'b', 'q', 'p'), // open the "open window in profile" name prompt
++    kMsgNewProfileWindow = four_cc('l', 'b', 'q', 'P'),  // ProfilePrompt -> window: "profile" string, launch a new process
 +};
 +
 +}
 diff --git a/UI/Haiku/PageView.cpp b/UI/Haiku/PageView.cpp
 new file mode 100644
-index 0000000..dabdec7
+index 00000000000..dabdec78788
 --- /dev/null
 +++ b/UI/Haiku/PageView.cpp
 @@ -0,0 +1,444 @@
@@ -2948,7 +3350,7 @@ index 0000000..dabdec7
 +}
 diff --git a/UI/Haiku/PageView.h b/UI/Haiku/PageView.h
 new file mode 100644
-index 0000000..4a206a2
+index 00000000000..4a206a2ca32
 --- /dev/null
 +++ b/UI/Haiku/PageView.h
 @@ -0,0 +1,67 @@
@@ -3021,7 +3423,7 @@ index 0000000..4a206a2
 +}
 diff --git a/UI/Haiku/PresentSurface.h b/UI/Haiku/PresentSurface.h
 new file mode 100644
-index 0000000..c5a21e5
+index 00000000000..c5a21e57393
 --- /dev/null
 +++ b/UI/Haiku/PresentSurface.h
 @@ -0,0 +1,58 @@
@@ -3083,9 +3485,130 @@ index 0000000..c5a21e5
 +};
 +
 +}
+diff --git a/UI/Haiku/ProfilePrompt.cpp b/UI/Haiku/ProfilePrompt.cpp
+new file mode 100644
+index 00000000000..aa6e4eccd0b
+--- /dev/null
++++ b/UI/Haiku/ProfilePrompt.cpp
+@@ -0,0 +1,76 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/Messages.h>
++#include <UI/Haiku/ProfilePrompt.h>
++
++#include <Button.h>
++#include <LayoutBuilder.h>
++#include <String.h>
++#include <StringView.h>
++#include <TextControl.h>
++
++namespace Ladybird {
++
++// Window-local control codes in this track's namespace byte 'q'.
++enum : uint32 {
++    kMsgProfileOk = four_cc('l', 'b', 'q', 'o'),
++    kMsgProfileCancel = four_cc('l', 'b', 'q', 'c'),
++};
++
++ProfilePrompt::ProfilePrompt(BMessenger target)
++    : BWindow(BRect(0, 0, 360, 10), "Open Profile", B_TITLED_WINDOW_LOOK, B_MODAL_APP_WINDOW_FEEL,
++        B_AUTO_UPDATE_SIZE_LIMITS | B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_ASYNCHRONOUS_CONTROLS)
++    , m_target(target)
++{
++    m_field = new BTextControl("profile", "Profile name:", "", nullptr);
++    // Enter in the field submits, as a native dialog's default action would.
++    m_field->SetMessage(new BMessage(kMsgProfileOk));
++
++    auto* open_button = new BButton("open", "Open", new BMessage(kMsgProfileOk));
++    auto* cancel_button = new BButton("cancel", "Cancel", new BMessage(kMsgProfileCancel));
++    open_button->MakeDefault(true);
++
++    BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_SMALL_SPACING)
++        .SetInsets(B_USE_WINDOW_SPACING)
++        .Add(new BStringView("explain", "Open a new window in a named profile (its own cookies, history and bookmarks)."))
++        .Add(m_field)
++        .AddGroup(B_HORIZONTAL, B_USE_SMALL_SPACING)
++            .AddGlue()
++            .Add(cancel_button)
++            .Add(open_button)
++        .End();
++
++    m_field->MakeFocus(true);
++}
++
++void ProfilePrompt::MessageReceived(BMessage* message)
++{
++    switch (message->what) {
++    case kMsgProfileOk:
++        submit();
++        return;
++    case kMsgProfileCancel:
++        Quit();
++        return;
++    default:
++        BWindow::MessageReceived(message);
++    }
++}
++
++void ProfilePrompt::submit()
++{
++    BString name = m_field != nullptr ? BString(m_field->Text()) : BString();
++    name.Trim();
++    if (name.Length() > 0) {
++        BMessage request(kMsgNewProfileWindow);
++        request.AddString("profile", name.String());
++        m_target.SendMessage(&request);
++    }
++    Quit();
++}
++
++}
+diff --git a/UI/Haiku/ProfilePrompt.h b/UI/Haiku/ProfilePrompt.h
+new file mode 100644
+index 00000000000..f7d2f5fd80d
+--- /dev/null
++++ b/UI/Haiku/ProfilePrompt.h
+@@ -0,0 +1,33 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <Messenger.h>
++#include <Window.h>
++
++class BTextControl;
++
++namespace Ladybird {
++
++// A small modal window that collects a profile name and posts kMsgNewProfileWindow (with a "profile" string) back
++// to the browser window that opened it. [W] only: it is its own BWindow looper and touches no LibWebView object;
++// the actual process launch happens on the Core thread in Application::launch_profile_window(). It deletes itself
++// on Quit() like any BWindow.
++class ProfilePrompt final : public BWindow {
++public:
++    explicit ProfilePrompt(BMessenger target);
++
++    virtual void MessageReceived(BMessage*) override;
++
++private:
++    void submit();
++
++    BMessenger m_target;
++    BTextControl* m_field { nullptr };
++};
++
++}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000000..fab3b9f2ae
+index 00000000000..dec117d2cb7
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
 @@ -0,0 +1,631 @@
@@ -3133,7 +3656,7 @@ index 0000000000..fab3b9f2ae
 +Tab::Tab(WindowModel& model, u64 id, Gfx::IntSize initial_viewport, Optional<WebView::CanonicalTraversable&> traversable)
 +    : m_model(model)
 +    , m_id(id)
-+    , m_view(WebViewBridge::create(initial_viewport, traversable))
++    , m_view(WebViewBridge::create(initial_viewport, model.is_private(), traversable))
 +{
 +    VERIFY(Application::is_core_thread());
 +    install_view_callbacks();
@@ -3722,7 +4245,7 @@ index 0000000000..fab3b9f2ae
 +}
 diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
 new file mode 100644
-index 0000000000..71fb83ab2c
+index 00000000000..71fb83ab2c8
 --- /dev/null
 +++ b/UI/Haiku/Tab.h
 @@ -0,0 +1,118 @@
@@ -3846,7 +4369,7 @@ index 0000000000..71fb83ab2c
 +}
 diff --git a/UI/Haiku/TabStrip.cpp b/UI/Haiku/TabStrip.cpp
 new file mode 100644
-index 0000000..2b86f12
+index 00000000000..2b86f12e862
 --- /dev/null
 +++ b/UI/Haiku/TabStrip.cpp
 @@ -0,0 +1,141 @@
@@ -3993,7 +4516,7 @@ index 0000000..2b86f12
 +}
 diff --git a/UI/Haiku/TabStrip.h b/UI/Haiku/TabStrip.h
 new file mode 100644
-index 0000000..e96bbb8
+index 00000000000..e96bbb827e7
 --- /dev/null
 +++ b/UI/Haiku/TabStrip.h
 @@ -0,0 +1,54 @@
@@ -4053,10 +4576,10 @@ index 0000000..e96bbb8
 +}
 diff --git a/UI/Haiku/WebViewBridge.cpp b/UI/Haiku/WebViewBridge.cpp
 new file mode 100644
-index 0000000..572af6a
+index 00000000000..28b75263216
 --- /dev/null
 +++ b/UI/Haiku/WebViewBridge.cpp
-@@ -0,0 +1,328 @@
+@@ -0,0 +1,331 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -4112,17 +4635,20 @@ index 0000000..572af6a
 +    return theme;
 +}
 +
-+NonnullOwnPtr<WebViewBridge> WebViewBridge::create(Gfx::IntSize initial_viewport, Optional<WebView::CanonicalTraversable&> traversable)
++NonnullOwnPtr<WebViewBridge> WebViewBridge::create(Gfx::IntSize initial_viewport, WebView::IsPrivate is_private, Optional<WebView::CanonicalTraversable&> traversable)
 +{
 +    VERIFY(Application::is_core_thread());
-+    auto view = adopt_own(*new WebViewBridge(initial_viewport));
++    auto view = adopt_own(*new WebViewBridge(initial_viewport, is_private));
 +    // After construction, so the virtual hooks initialize_tab reaches are this class's (as HeadlessWebView::create).
++    // The base ctor already picked m_session from is_private; initialize_tab VERIFYs the page client's privacy
++    // matches (ViewImplementation.cpp:2202), so an adopted private traversable must arrive on a private view.
 +    view->initialize_tab(Web::HTML::VisibilityState::Hidden, traversable);
 +    return view;
 +}
 +
-+WebViewBridge::WebViewBridge(Gfx::IntSize initial_viewport)
-+    : m_surface(adopt_ref(*new PresentSurface))
++WebViewBridge::WebViewBridge(Gfx::IntSize initial_viewport, WebView::IsPrivate is_private)
++    : WebView::ViewImplementation(is_private)
++    , m_surface(adopt_ref(*new PresentSurface))
 +    , m_viewport_size(initial_viewport)
 +{
 +    // Haiku's app_server has no logical/physical pixel split: BView coordinates are device pixels, and text
@@ -4387,7 +4913,7 @@ index 0000000..572af6a
 +}
 diff --git a/UI/Haiku/WebViewBridge.h b/UI/Haiku/WebViewBridge.h
 new file mode 100644
-index 0000000..ee9067c
+index 00000000000..944ae5f2fdd
 --- /dev/null
 +++ b/UI/Haiku/WebViewBridge.h
 @@ -0,0 +1,79 @@
@@ -4433,7 +4959,7 @@ index 0000000..ee9067c
 +public:
 +    AK_ALLOC_WITH_KMALLOC;
 +
-+    static NonnullOwnPtr<WebViewBridge> create(Gfx::IntSize initial_viewport, Optional<WebView::CanonicalTraversable&> = {});
++    static NonnullOwnPtr<WebViewBridge> create(Gfx::IntSize initial_viewport, WebView::IsPrivate = WebView::IsPrivate::No, Optional<WebView::CanonicalTraversable&> = {});
 +    virtual ~WebViewBridge() override;
 +
 +    PresentSurface& surface() { return *m_surface; }
@@ -4447,7 +4973,7 @@ index 0000000..ee9067c
 +    Gfx::IntSize viewport() const { return m_viewport_size; }
 +
 +private:
-+    explicit WebViewBridge(Gfx::IntSize initial_viewport);
++    explicit WebViewBridge(Gfx::IntSize initial_viewport, WebView::IsPrivate);
 +
 +    // ^WebView::ViewImplementation
 +    virtual void prepare_page_for_tab(WebView::WebContentPage&) override;
@@ -4472,10 +4998,10 @@ index 0000000..ee9067c
 +}
 diff --git a/UI/Haiku/WindowModel.cpp b/UI/Haiku/WindowModel.cpp
 new file mode 100644
-index 0000000..df03588
+index 00000000000..141db7178a3
 --- /dev/null
 +++ b/UI/Haiku/WindowModel.cpp
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,246 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -4499,18 +5025,19 @@ index 0000000..df03588
 +static u64 s_next_tab_id = 1;
 +static Gfx::IntSize default_viewport_size() { return { 1024, 700 }; }
 +
-+NonnullOwnPtr<WindowModel> WindowModel::create(u64 id)
++NonnullOwnPtr<WindowModel> WindowModel::create(u64 id, WebView::IsPrivate is_private)
 +{
-+    return adopt_own(*new WindowModel(id));
++    return adopt_own(*new WindowModel(id, is_private));
 +}
 +
-+WindowModel::WindowModel(u64 id)
++WindowModel::WindowModel(u64 id, WebView::IsPrivate is_private)
 +    : m_id(id)
++    , m_is_private(is_private)
 +{
 +    VERIFY(Application::is_core_thread());
 +    // Constructing a BWindow off its own thread is the normal Haiku pattern (apps build windows on the main thread
 +    // before Run()). Its looper thread starts in Show().
-+    auto* window = new BrowserWindow(BRect(80, 60, 80 + default_viewport_size().width() - 1, 60 + default_viewport_size().height() + 60), id);
++    auto* window = new BrowserWindow(BRect(80, 60, 80 + default_viewport_size().width() - 1, 60 + default_viewport_size().height() + 60), id, is_private == WebView::IsPrivate::Yes);
 +    m_window = BMessenger(window);
 +    m_window_for_show = window;
 +}
@@ -4648,7 +5175,9 @@ index 0000000..df03588
 +
 +    // Nullable owner: the deferred closure below releases it explicitly (NonnullOwnPtr has no nullptr assignment).
 +    OwnPtr<Tab> tab = m_tabs.take(*index);
-+    if (auto session_tab_id = tab->view().session_tab_id(); session_tab_id.has_value()) {
++    // Never persist a private tab into the on-disk default session store; its ephemeral session has no place in
++    // the "recently closed" list and its session store disappears with the private session.
++    if (auto session_tab_id = tab->view().session_tab_id(); session_tab_id.has_value() && m_is_private == WebView::IsPrivate::No) {
 +        // As Qt BrowserWindow::definitely_close_tab (BrowserWindow.cpp:781-788).
 +        WebView::SessionStore::TabClosed closed { .tab_id = *session_tab_id, .closed_at = UnixDateTime::now() };
 +        if (auto result = WebView::Application::default_session().session_store->tab_closed(move(closed)); result.is_error())
@@ -4721,10 +5250,10 @@ index 0000000..df03588
 +}
 diff --git a/UI/Haiku/WindowModel.h b/UI/Haiku/WindowModel.h
 new file mode 100644
-index 0000000..ffb8521
+index 00000000000..6ecbea21979
 --- /dev/null
 +++ b/UI/Haiku/WindowModel.h
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,83 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -4739,6 +5268,7 @@ index 0000000..ffb8521
 +#include <AK/Vector.h>
 +#include <LibURL/URL.h>
 +#include <LibWebCommon/HTML/ActivateTab.h>
++#include <LibWebView/BrowsingSession.h>
 +#include <LibWebView/Forward.h>
 +
 +#include <Messenger.h>
@@ -4758,10 +5288,13 @@ index 0000000..ffb8521
 +public:
 +    AK_ALLOC_WITH_KMALLOC;
 +
-+    static NonnullOwnPtr<WindowModel> create(u64 id);
++    static NonnullOwnPtr<WindowModel> create(u64 id, WebView::IsPrivate = WebView::IsPrivate::No);
 +    ~WindowModel();
 +
 +    u64 id() const { return m_id; }
++    // Whole-window privacy: every tab's WebViewBridge is created for this session kind, so a private window's
++    // tabs (and the popups they spawn) share one ephemeral session and never touch the on-disk one.
++    WebView::IsPrivate is_private() const { return m_is_private; }
 +
 +    void show();
 +    void activate();
@@ -4787,12 +5320,13 @@ index 0000000..ffb8521
 +    void for_each_tab(Function<void(Tab&)>) const;
 +
 +private:
-+    explicit WindowModel(u64 id);
++    explicit WindowModel(u64 id, WebView::IsPrivate);
 +
 +    Optional<size_t> index_of(u64 tab_id) const;
 +    void finish_close();
 +
 +    u64 m_id { 0 };
++    WebView::IsPrivate m_is_private { WebView::IsPrivate::No };
 +    BMessenger m_window;
 +    BrowserWindow* m_window_for_show { nullptr }; // used once by show(), never dereferenced afterwards
 +    bool m_shown { false };
@@ -4805,7 +5339,7 @@ index 0000000..ffb8521
 +}
 diff --git a/UI/Haiku/main.cpp b/UI/Haiku/main.cpp
 new file mode 100644
-index 0000000000..c027d3d085
+index 00000000000..c027d3d0853
 --- /dev/null
 +++ b/UI/Haiku/main.cpp
 @@ -0,0 +1,148 @@
@@ -4956,301 +5490,4 @@ index 0000000000..c027d3d085
 +    app = nullptr;
 +    reap_helpers(helper_pids);
 +    return result;
-+}
-diff --git a/UI/Haiku/CrashOverlay.cpp b/UI/Haiku/CrashOverlay.cpp
-new file mode 100644
-index 0000000000..67a528d367
---- /dev/null
-+++ b/UI/Haiku/CrashOverlay.cpp
-@@ -0,0 +1,65 @@
-+/*
-+ * Copyright (c) 2026, the DeBeOS developers
-+ *
-+ * SPDX-License-Identifier: BSD-2-Clause
-+ */
-+
-+#include <UI/Haiku/CrashOverlay.h>
-+
-+#include <Button.h>
-+#include <Font.h>
-+#include <LayoutBuilder.h>
-+#include <StringView.h>
-+
-+namespace Ladybird {
-+
-+CrashOverlay::CrashOverlay(BMessage* reload_message)
-+    : BView("crash overlay", B_WILL_DRAW | B_FRAME_EVENTS)
-+{
-+    // Opaque panel colour: the crashed tab's last web frame stays in the backing store underneath, so the overlay
-+    // has to cover it rather than compositing over it.
-+    SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
-+
-+    auto* heading = new BStringView("heading", "This page has crashed.");
-+    BFont heading_font(be_bold_font);
-+    heading_font.SetSize(heading_font.Size() * 1.4f);
-+    heading->SetFont(&heading_font);
-+    heading->SetAlignment(B_ALIGN_CENTER);
-+
-+    m_url_label = new BStringView("url", "");
-+    m_url_label->SetAlignment(B_ALIGN_CENTER);
-+    m_url_label->SetHighUIColor(B_PANEL_TEXT_COLOR, B_DISABLED_LABEL_TINT);
-+
-+    auto* message = new BStringView("message", "You can reload it to try again.");
-+    message->SetAlignment(B_ALIGN_CENTER);
-+
-+    m_reload_button = new BButton("reload", "Reload", reload_message);
-+
-+    // Centred both ways: glue on every side of a fixed centre column.
-+    BLayoutBuilder::Group<>(this, B_VERTICAL)
-+        .SetInsets(B_USE_WINDOW_SPACING)
-+        .AddGlue()
-+        .AddGroup(B_HORIZONTAL)
-+            .AddGlue()
-+            .AddGroup(B_VERTICAL, B_USE_SMALL_SPACING)
-+                .Add(heading)
-+                .Add(m_url_label)
-+                .Add(message)
-+                .AddStrut(B_USE_DEFAULT_SPACING)
-+                .AddGroup(B_HORIZONTAL)
-+                    .AddGlue()
-+                    .Add(m_reload_button)
-+                    .AddGlue()
-+                .End()
-+            .End()
-+            .AddGlue()
-+        .End()
-+        .AddGlue();
-+}
-+
-+void CrashOverlay::set_failed_url(char const* url)
-+{
-+    m_url_label->SetText(url != nullptr ? url : "");
-+}
-+
-+}
-diff --git a/UI/Haiku/CrashOverlay.h b/UI/Haiku/CrashOverlay.h
-new file mode 100644
-index 0000000000..69d4cbf7e8
---- /dev/null
-+++ b/UI/Haiku/CrashOverlay.h
-@@ -0,0 +1,35 @@
-+/*
-+ * Copyright (c) 2026, the DeBeOS developers
-+ *
-+ * SPDX-License-Identifier: BSD-2-Clause
-+ */
-+
-+#pragma once
-+
-+#include <View.h>
-+
-+class BButton;
-+class BMessage;
-+class BStringView;
-+
-+namespace Ladybird {
-+
-+// The crash screen shown over a tab whose WebContent process has died. [W] only: a plain BView the window parents
-+// to the crashed tab's PageView and sizes to it, so it hides the abandoned last frame. In the non-headless path
-+// LibWebView draws no crash page of its own; it abandons the page and reports the state through
-+// on_crash_overlay_state_change (ViewImplementation.cpp set_crash_state), so the chrome owns the overlay, the way
-+// UI/Qt's WebContentView does. The Reload button posts kMsgReloadOrStop to the window, whose handler reloads the
-+// current tab -- ViewImplementation::reload() retries the navigation the crash cut short.
-+class CrashOverlay final : public BView {
-+public:
-+    // reload_message is posted to the window when Reload is pressed; the BButton takes ownership of it.
-+    explicit CrashOverlay(BMessage* reload_message);
-+
-+    void set_failed_url(char const* url);
-+
-+private:
-+    BStringView* m_url_label { nullptr };
-+    BButton* m_reload_button { nullptr };
-+};
-+
-+}
-diff --git a/UI/Haiku/GeolocationProviderHaiku.cpp b/UI/Haiku/GeolocationProviderHaiku.cpp
-new file mode 100644
-index 0000000000..b0bcbad05e
---- /dev/null
-+++ b/UI/Haiku/GeolocationProviderHaiku.cpp
-@@ -0,0 +1,112 @@
-+/*
-+ * Copyright (c) 2026, the DeBeOS developers
-+ *
-+ * SPDX-License-Identifier: BSD-2-Clause
-+ */
-+
-+#include <UI/Haiku/Application.h>
-+#include <UI/Haiku/Dialogs.h>
-+#include <UI/Haiku/GeolocationProviderHaiku.h>
-+
-+#include <Application.h>
-+
-+namespace Ladybird {
-+
-+GeolocationProviderHaiku* GeolocationProviderHaiku::s_instance = nullptr;
-+
-+ErrorOr<NonnullOwnPtr<GeolocationProviderHaiku>> GeolocationProviderHaiku::create()
-+{
-+    return adopt_own(*new GeolocationProviderHaiku);
-+}
-+
-+GeolocationProviderHaiku::GeolocationProviderHaiku()
-+{
-+    s_instance = this;
-+}
-+
-+GeolocationProviderHaiku::~GeolocationProviderHaiku()
-+{
-+    if (s_instance == this)
-+        s_instance = nullptr;
-+}
-+
-+// Put an allow/deny prompt on screen and remember the request until the user answers. The BAlert replies to the
-+// BApplication (be_app), which routes the answer back here on the Core thread via resolve().
-+u64 GeolocationProviderHaiku::begin_prompt(SuccessCallback on_success, ErrorCallback on_error)
-+{
-+    VERIFY(Application::is_core_thread());
-+    auto id = m_next_id++;
-+    auto panel = show_geolocation(BMessenger(be_app), 0, id, "", "A site wants to use your location.");
-+    m_requests.set(id, Request { move(on_success), move(on_error), panel });
-+    return id;
-+}
-+
-+ErrorOr<GeolocationProviderHaiku::RequestId, Core::GeolocationError> GeolocationProviderHaiku::request_current_position(SuccessCallback on_success, ErrorCallback on_error)
-+{
-+    return begin_prompt(move(on_success), move(on_error));
-+}
-+
-+ErrorOr<GeolocationProviderHaiku::WatchId, Core::GeolocationError> GeolocationProviderHaiku::start_watching_position(SuccessCallback on_success, ErrorCallback on_error)
-+{
-+    // Haiku serves no position updates, so a watch resolves once from the prompt and then holds; stop_watching_position
-+    // takes any still-open prompt down.
-+    return begin_prompt(move(on_success), move(on_error));
-+}
-+
-+void GeolocationProviderHaiku::cancel_current_position_request(RequestId id)
-+{
-+    dismiss(id);
-+}
-+
-+void GeolocationProviderHaiku::stop_watching_position(WatchId id)
-+{
-+    dismiss(id);
-+}
-+
-+// The page withdrew the request: forget it and take any open prompt down. No callback is invoked -- nothing is waiting.
-+void GeolocationProviderHaiku::dismiss(u64 id)
-+{
-+    VERIFY(Application::is_core_thread());
-+    auto request = m_requests.take(id);
-+    if (!request.has_value())
-+        return;
-+    if (request->panel.IsValid())
-+        request->panel.SendMessage(B_QUIT_REQUESTED);
-+}
-+
-+void GeolocationProviderHaiku::resolve(u64 id, bool allowed)
-+{
-+    VERIFY(Application::is_core_thread());
-+    auto request = m_requests.take(id);
-+    if (!request.has_value())
-+        return;
-+
-+    if (!allowed) {
-+        request->on_error(Core::GeolocationError { Core::GeolocationError::Type::PermissionDenied, "The user denied permission to use your location"_string });
-+        return;
-+    }
-+
-+    // Permission granted. Haiku has no location sensor, and the engine's native-provider success path discards the
-+    // coordinates a provider returns (LibWeb Geolocation.cpp acquire_position_from_page, upstream FIXME), so there is
-+    // no real position to deliver -- report it cleanly rather than inventing one.
-+    request->on_error(Core::GeolocationError { Core::GeolocationError::Type::PositionUnavailable, "No location source is available on this system"_string });
-+}
-+
-+static ErrorOr<NonnullOwnPtr<Core::GeolocationProvider>> create_geolocation_provider_haiku()
-+{
-+    return GeolocationProviderHaiku::create();
-+}
-+
-+static bool is_haiku_geolocation_available()
-+{
-+    // There is no sensor, but the native consent prompt makes geolocation usable, so the feature is offered rather than
-+    // hidden. Without this, WebView::Settings forces geolocation off and every request is denied unseen.
-+    return true;
-+}
-+
-+void install_haiku_geolocation_provider()
-+{
-+    Core::GeolocationProvider::set_provider_functions(create_geolocation_provider_haiku, is_haiku_geolocation_available);
-+}
-+
-+}
-diff --git a/UI/Haiku/GeolocationProviderHaiku.h b/UI/Haiku/GeolocationProviderHaiku.h
-new file mode 100644
-index 0000000000..f75875c77a
---- /dev/null
-+++ b/UI/Haiku/GeolocationProviderHaiku.h
-@@ -0,0 +1,61 @@
-+/*
-+ * Copyright (c) 2026, the DeBeOS developers
-+ *
-+ * SPDX-License-Identifier: BSD-2-Clause
-+ */
-+
-+#pragma once
-+
-+#include <AK/HashMap.h>
-+#include <AK/NonnullOwnPtr.h>
-+#include <LibCore/GeolocationProvider.h>
-+
-+#include <Messenger.h>
-+
-+namespace Ladybird {
-+
-+// Geolocation for the native Haiku chrome. Haiku has no system location service, so this provider does not read a
-+// sensor: it reports itself available (so WebView::Settings can enable geolocation at all -- Settings gates the
-+// feature on Core::GeolocationProvider::is_available()), gathers the user's consent through a native allow/deny
-+// BAlert, and then answers POSITION_UNAVAILABLE on allow (there is no location source) or PERMISSION_DENIED on deny.
-+// Mirrors the per-UI provider pattern of UI/Qt/GeolocationProviderQt.
-+//
-+// Threading: request/cancel run on the Core thread (WebView::Application calls the provider there). The BAlert is
-+// asynchronous and replies to the BApplication, which hands the answer back to the Core thread through
-+// Application::post_to_core before resolve() invokes the stored callbacks.
-+class GeolocationProviderHaiku final : public Core::GeolocationProvider {
-+public:
-+    AK_ALLOC_WITH_KMALLOC;
-+
-+    static ErrorOr<NonnullOwnPtr<GeolocationProviderHaiku>> create();
-+    GeolocationProviderHaiku();
-+    virtual ~GeolocationProviderHaiku() override;
-+
-+    virtual ErrorOr<RequestId, Core::GeolocationError> request_current_position(SuccessCallback, ErrorCallback) override;
-+    virtual void cancel_current_position_request(RequestId) override;
-+    virtual ErrorOr<WatchId, Core::GeolocationError> start_watching_position(SuccessCallback, ErrorCallback) override;
-+    virtual void stop_watching_position(WatchId) override;
-+
-+    // The BApplication posts the prompt's answer here through Application::post_to_core, so it runs on the Core thread.
-+    void resolve(u64 id, bool allowed);
-+
-+    // Set to the live provider for the BApplication reply handler to reach; cleared on destruction.
-+    static GeolocationProviderHaiku* s_instance;
-+
-+private:
-+    struct Request {
-+        SuccessCallback on_success;
-+        ErrorCallback on_error;
-+        BMessenger panel; // the open BAlert, so a cancel can take it down
-+    };
-+
-+    u64 begin_prompt(SuccessCallback, ErrorCallback);
-+    void dismiss(u64 id);
-+
-+    HashMap<u64, Request> m_requests;
-+    u64 m_next_id { 1 };
-+};
-+
-+void install_haiku_geolocation_provider();
-+
 +}
