@@ -77,10 +77,22 @@ mkdir -p "$P/bin" "$P/lib" "$P/share" "$R/bin" "$R/data/licenses" \
 
 # --- 1. binaries -------------------------------------------------------------
 # Ladybird is the browser (the native front end in UI/Haiku); headless-shot is
-# the screenshot tool; the rest are the helper processes the multi-process
-# engine launches (WebContent/Compositor/RequestServer/ImageDecoder/WebWorker),
-# plus WebDriver, and MediaServer/WasmCompiler/cranelift-compiler which
-# WebContent spawns lazily for media and WASM.
+# the port's own render-to-PNG tool (repo dir headless-shot/, wired under UI/ by
+# phase_lbpatch -- it is NOT an upstream target); the rest are the helper
+# processes the multi-process engine launches.
+#
+# At 2026.51.1 every service target carries a new OUTPUT_NAME (ladybird-*), so
+# the built files are ladybird-render / ladybird-gpu / ladybird-net /
+# ladybird-image / ladybird-driver (was WebContent / Compositor / RequestServer /
+# ImageDecoder / WebDriver). WebWorker folded into the renderer
+# (Services/WebContent/Worker/), and WasmCompiler / cranelift-compiler were
+# removed upstream (bc27e72565); none of those three is a binary at this pin.
+# ladybird-reaper (ProcessReaper) is Apple-only and is deliberately NOT listed.
+# The media and native-chrome services (ladybird-hub / ladybird-audio /
+# ladybird-camera / ladybird-video / ladybird-webrtc / ladybird-probe /
+# ladybird-media) ship only once wg:media (#46) and wg:chrome (#48) land; add
+# them to the loop then.
+#
 # Once the UI is part of the build, UI/CMakeLists.txt moves the helpers to
 # $B/libexec (set_helper_process_properties); everything else stays in $B/bin.
 # The package keeps revision 1's flat bin/ layout, which find_prefix() and the
@@ -90,8 +102,8 @@ mkdir -p "$P/bin" "$P/lib" "$P/share" "$R/bin" "$R/data/licenses" \
 # $B/bin after a UI rebuild writes fresh ones to $B/libexec, and packaging the
 # bin/ copy would ship stale helpers next to a new browser with nothing to
 # notice it. Remove the stale bin/ copies (or use a fresh build dir) instead.
-for b in Ladybird headless-shot WebContent Compositor RequestServer ImageDecoder \
-         WebWorker WebDriver MediaServer WasmCompiler cranelift-compiler; do
+for b in Ladybird headless-shot \
+         ladybird-render ladybird-gpu ladybird-net ladybird-image ladybird-driver; do
     if [ -f "$B/bin/$b" ] && [ -f "$B/libexec/$b" ]; then
         echo "stale duplicate: $b is in both $B/bin and $B/libexec" >&2
         exit 1
@@ -171,7 +183,7 @@ exec /boot/system/apps/Ladybird/bin/headless-shot "$@"
 EOF
 cat > "$R/bin/ladybird-webdriver" <<'EOF'
 #!/bin/sh
-exec /boot/system/apps/Ladybird/bin/WebDriver "$@"
+exec /boot/system/apps/Ladybird/bin/ladybird-driver "$@"
 EOF
 cat > "$R/bin/ladybird" <<'EOF'
 #!/bin/sh
