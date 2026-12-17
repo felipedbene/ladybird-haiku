@@ -143,32 +143,48 @@ EOF
 package create -C "$R" "ffmpeg9-${FFM_VER}-1-arm64.hpkg" >/dev/null
 
 ################################################################ libyuv
+# libyuv's shared target (yuv_shared) produces an UNVERSIONED libyuv.so whose
+# SONAME is simply "libyuv.so" (no .so.MAJOR), so there is no symlink chain:
+# the .so IS the real object and is what consumers record as NEEDED. Prefer a
+# versioned object if a future build grows one, else take the plain libyuv.so.
 YUV=$(realname libyuv)
+if [ -z "$YUV" ] && [ -f "$D/lib/libyuv.so" ]; then
+    YUV="$D/lib/libyuv.so"
+fi
 [ -n "$YUV" ] || { echo "ERROR: libyuv.so not found under $D/lib (build libyuv first)"; exit 1; }
 YUV_SO=$(soname_version "$YUV"); YUV_MAJ=$(soname_major "$YUV")
-: "${YUV_MAJ:=0}"
-# libyuv has no release version string; use the upstream vcpkg pin as the
-# package version (digits only, as Haiku requires), overridable with LIBYUV_VER.
-LIBYUV_VER=${LIBYUV_VER:-1916}
-echo "libyuv: pkgver=$LIBYUV_VER soname=$YUV_SO"
+# libyuv has no release version number baked into the soname; use the version
+# recorded in README.chromium if present, else a sensible default. Overridable
+# with LIBYUV_VER.
+LIBYUV_VER=${LIBYUV_VER:-$(sed -n 's/^Version: *//p' "$D/../libyuv-src/README.chromium" 2>/dev/null | head -1)}
+: "${LIBYUV_VER:=1994}"
+echo "libyuv: pkgver=$LIBYUV_VER object=$(basename "$YUV") soname_ver=${YUV_SO:-none}"
 
 R=$OUT/root-libyuv; rm -rf "$R"; mkdir -p "$R/lib"
-copy_lib "$YUV" "$R/lib"
-rm -f "$R"/lib/libyuv.so   # unversioned link belongs to _devel
+if [ -n "$YUV_SO" ]; then
+    # Versioned: copy the real object and its SONAME symlinks, drop the bare link.
+    copy_lib "$YUV" "$R/lib"
+    rm -f "$R"/lib/libyuv.so
+    YUV_PROVIDE="lib:libyuv = ${YUV_SO} compat >= ${YUV_MAJ}"
+else
+    # Unversioned: libyuv.so is the real library; keep it as-is.
+    cp "$YUV" "$R/lib/libyuv.so"
+    YUV_PROVIDE="lib:libyuv = ${LIBYUV_VER}"
+fi
 mklic "$R" "BSD (3-clause)" "libyuv"
 cat > "$R/.PackageInfo" <<EOF
 name			libyuv
 version			${LIBYUV_VER}-1
 architecture	arm64
 summary			"YUV scaling and conversion library"
-description		"libyuv is Google's open source project for cross-platform YUV scaling, conversion and rotation. This is the DeBeOS arm64 shared-library runtime; it is net-new (the repository ships no libyuv). Ladybird links it to convert decoded video frames. Built from the upstream pin recorded by vcpkg (${LIBYUV_VER})."
+description		"libyuv is Google's open source project for cross-platform YUV scaling, conversion and rotation. This is the DeBeOS arm64 shared-library runtime; it is net-new (the repository ships no libyuv). Ladybird links it to convert decoded video frames."
 packager		"DeBeOS Haiku-Graviton"
 vendor			"DeBeOS"
 copyrights { "2011 The LibYuv Project Authors" }
 licenses { "BSD (3-clause)" }
 provides {
 	libyuv = ${LIBYUV_VER}
-	lib:libyuv = ${YUV_SO} compat >= ${YUV_MAJ}
+	${YUV_PROVIDE}
 }
 requires {
 	haiku
