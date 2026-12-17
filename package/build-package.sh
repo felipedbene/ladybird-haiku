@@ -60,7 +60,13 @@ VERSION="0~git${COMMIT}"
 # status bubble, rich clipboard, theme colour and external schemes; start page; private
 # windows and profiles; and the bundled pdf.js viewer (recipe phase `pdfjs`), without which
 # every PDF aborted WebContent.
-REVISION=7
+# Revision 8: chrome display fixes (#39): Show()/Hide() guards test a view's own hidden
+# state, so the bookmarks-bar overflow button and the Downloads empty label no longer stay on
+# screen; the tab throbber and load line repaint only what changed and are not pre-erased by
+# app_server, so the tab strip no longer flickers while a page loads. The Ladybird binary
+# now carries its icon and signature as attributes (mimeset), so the Deskbar
+# Applications menu shows the browser's icon instead of the generic one.
+REVISION=8
 PKG="ladybird-${VERSION}-${REVISION}-arm64.hpkg"
 R="$OUT/pkgroot"
 P="$R/apps/Ladybird"
@@ -136,7 +142,19 @@ xres -o "$P/bin/Ladybird" "$B/UI/Haiku/Ladybird.rsrc"
 listres "$P/bin/Ladybird" > "$OUT/Ladybird.listres"
 grep -q 'BEOS:APP_SIG' "$OUT/Ladybird.listres" \
     || { echo "Ladybird: application signature resource missing" >&2; exit 1; }
+# Tracker and the Deskbar menu read a file's icon, signature and type from its
+# ATTRIBUTES, not its resources; only a running team is looked up by resource.
+# Without this the Applications menu showed the generic executable icon. mimeset
+# copies the app resources into attributes (MimeInfoUpdater reads with
+# B_USE_RESOURCES and writes attributes, src/kits/storage/mime/
+# MimeInfoUpdater.cpp), and `package create` records the attributes.
+mimeset -F "$P/bin/Ladybird"
+listattr "$P/bin/Ladybird" > "$OUT/Ladybird.listattr"
+grep -q 'BEOS:APP_SIG' "$OUT/Ladybird.listattr" \
+    || { echo "Ladybird: mimeset did not write BEOS:APP_SIG" >&2; exit 1; }
 if grep -q 'BEOS:ICON' "$OUT/Ladybird.listres"; then
+    grep -q 'BEOS:ICON' "$OUT/Ladybird.listattr" \
+        || { echo "Ladybird: mimeset did not copy BEOS:ICON into an attribute" >&2; exit 1; }
     ICON_NOTE=""
 else
     echo "WARNING: Ladybird has no vector icon; Deskbar shows the generic application icon" >&2
