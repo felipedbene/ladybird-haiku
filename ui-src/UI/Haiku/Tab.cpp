@@ -15,12 +15,19 @@
 #include <LibWebCommon/HTML/SelectedFile.h>
 #include <LibWebCommon/WebView/ConsoleOutput.h>
 #include <LibWebView/Application.h>
-#include <LibWebView/Menu.h>
+#include <LibWebView/ContextMenuRequest.h>
+#include <LibWebView/TabIndicators.h>
+#include <LibWebCommon/WebView/Debugger.h>
+#include <LibWebCommon/Clipboard/SystemClipboard.h>
+#include <LibWebCommon/HTML/PreparedNavigationDescriptor.h>
+#include <LibWebCommon/Page/MediaContextMenu.h>
 #include <LibWebCommon/HTML/ColorPickerUpdateState.h>
 #include <LibWebView/ExternalURLHandler.h>
 #include <LibURL/Origin.h>
 #include <LibWebView/URL.h>
 #include <LibWebView/Utilities.h>
+
+#include <Clipboard.h>
 #include <UI/Haiku/Application.h>
 #include <UI/Haiku/FindBar.h>
 #include <UI/Haiku/DevToolsMessages.h>
@@ -57,24 +64,52 @@ static char const* console_level_name(JS::ConsoleLogLevel level)
     }
 }
 
+// Render a console REPL result (a DevTools debugger grip) to a display string. The engine's grip carries a typed
+// value; mirror a browser console's one-line rendering. Objects show their class (the grip's full preview is a
+// DevTools concern not surfaced in this minimal console).
+static ByteString debugger_value_to_display_string(WebView::DebuggerValue const& value)
+{
+    switch (value.type) {
+    case WebView::DebuggerValueType::Undefined:
+        return "undefined";
+    case WebView::DebuggerValueType::Null:
+        return "null";
+    case WebView::DebuggerValueType::Boolean:
+        return value.boolean_value ? "true" : "false";
+    case WebView::DebuggerValueType::Number: {
+        StringBuilder builder;
+        builder.appendff("{}", value.number_value);
+        return builder.to_byte_string();
+    }
+    case WebView::DebuggerValueType::String:
+        return value.text.to_byte_string();
+    case WebView::DebuggerValueType::BigInt:
+        return ByteString::formatted("{}n", value.text.to_byte_string());
+    case WebView::DebuggerValueType::Object:
+        return value.object_class.is_empty() ? ByteString { "[object Object]" } : value.object_class.to_byte_string();
+    case WebView::DebuggerValueType::Uninitialized:
+        return "uninitialized";
+    }
+    return value.text.to_byte_string();
 }
 
-// Per-view back/forward actions report their enabled state inline, on the thread that changed it -- the Core
-// thread (LibWebView/Menu.cpp:43-51). The observer only republishes; it never touches a BView.
-class NavigationActionObserver final : public WebView::Action::Observer {
-public:
-    AK_ALLOC_WITH_KMALLOC;
+}
 
-    explicit NavigationActionObserver(Function<void()> on_change)
-        : m_on_change(move(on_change))
-    {
-    }
-
-    virtual void on_enabled_state_changed(WebView::Action&) override { m_on_change(); }
-
-private:
-    Function<void()> m_on_change;
-};
+// Put plain text on the Haiku system clipboard. Used by the context-menu "Copy Link"/"Copy Image Address" items,
+// which copy a URL string rather than the page's selection (the selection goes through the engine's copy_selection).
+// be_clipboard talks to the clipboard server over a BMessenger, so it is safe to call from the Core thread.
+static void copy_text_to_system_clipboard(ByteString const& text)
+{
+    if (text.is_empty())
+        return;
+    if (!be_clipboard->Lock())
+        return;
+    be_clipboard->Clear();
+    if (auto* clip = be_clipboard->Data())
+        clip->AddData("text/plain", B_MIME_TYPE, text.characters(), text.length());
+    be_clipboard->Commit();
+    be_clipboard->Unlock();
+}
 
 Tab::Tab(WindowModel& model, u64 id, Gfx::IntSize initial_viewport, Optional<WebView::CanonicalTraversable&> traversable)
     : m_model(model)
@@ -103,11 +138,21 @@ void Tab::install_view_callbacks()
 {
     m_view->on_title_change = [this](Utf16String const&) { publish_title(); };
     m_view->on_url_change = [this](URL::URL const&) { publish_url(); publish_title(); };
-    m_view->on_loading_state_change = [this](bool) { publish_loading_state(); };
-    // Tab strip indicators (issue #7): favicon and audio play state. on_favicon_change hands an empty Optional
-    // when the page has no icon (clear it); on_audio_play_state_changed fires when audio starts or stops.
-    m_view->on_favicon_change = [this](Optional<Gfx::Bitmap const&> favicon) { publish_favicon(favicon); };
-    m_view->on_audio_play_state_changed = [this](Web::HTML::AudioPlayState) { publish_audio_state(); };
+    // Back/forward enablement is now plain state on the view (can_navigate_back/forward), not an observable Action,
+    // so republish it whenever loading state changes rather than from a per-Action observer.
+    m_view->on_loading_state_change = [this](bool) { publish_loading_state(); publish_navigation_state(); };
+    // Tab strip indicators (issue #7): favicon and audio play state. on_favicon_change now also carries the icon's
+    // URL (unused by the tab strip, which draws the bitmap); an empty bitmap Optional means the page has no icon.
+    m_view->on_favicon_change = [this](Optional<Gfx::Bitmap const&> favicon, Optional<URL::URL const&>) { publish_favicon(favicon); };
+    // The audio indicator moved from the removed on_audio_play_state_changed to the unified on_tab_indicator_change,
+    // which reports every per-tab indicator (audio, and -- for later issues -- location/microphone/camera). The tab
+    // strip only shows the audio speaker glyph today, so track PlayingAudio and ignore the rest.
+    m_view->on_tab_indicator_change = [this](WebView::TabIndicator indicator, bool visible) {
+        if (indicator != WebView::TabIndicator::PlayingAudio)
+            return;
+        m_audio_playing = visible;
+        publish_audio_state();
+    };
     m_view->on_load_start = [this] {
         m_suppress_dialogs_until_navigation = false;
         // Clear any previous page's theme-color tint; a page with a theme-color re-tints when its meta parses.
@@ -131,9 +176,6 @@ void Tab::install_view_callbacks()
     m_view->on_new_web_view = [this](Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints, WebView::CanonicalTraversable& traversable) -> String {
         return m_model.create_new_tab(activate_tab, traversable).view().handle();
     };
-
-    m_view->navigate_back_action().add_observer(make<NavigationActionObserver>([this] { publish_navigation_state(); }));
-    m_view->navigate_forward_action().add_observer(make<NavigationActionObserver>([this] { publish_navigation_state(); }));
 
     // A history traversal (back/forward button, shortcut, or the session-history menu) lands on a step that may be
     // several entries away; refresh the whole chrome state when it completes (Qt Tab.cpp:826). The title/url
@@ -177,7 +219,10 @@ void Tab::install_view_callbacks()
     // Native <select> dropdown. The menu itself is a BPopUpMenu built and run on the window thread (nothing here
     // may touch a BView); the chosen option id, or none, returns through select_dropdown_closed(). The engine
     // holds the control open until exactly one of those arrives.
-    m_view->on_request_select_dropdown = [this](Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items) {
+    // The signature gained a leading request_id (threaded back through select_dropdown_closed) and an item_font_size
+    // (the page's font size for the control; Haiku draws the menu in the system font, so it is not used here).
+    m_view->on_request_select_dropdown = [this](u64 request_id, Gfx::IntPoint content_position, i32 minimum_width, float, Vector<Web::HTML::SelectItem> items) {
+        m_select_dropdown_request_id = request_id;
         request_select_dropdown(content_position, minimum_width, move(items));
     };
 
@@ -197,12 +242,12 @@ void Tab::install_view_callbacks()
         send(request);
     };
 
-    // Render the engine's prebuilt context menus natively (issue #12).
-    install_context_menu(ContextMenuKind::Page);
-    install_context_menu(ContextMenuKind::Link);
-    install_context_menu(ContextMenuKind::SelectedTextLink);
-    install_context_menu(ContextMenuKind::Image);
-    install_context_menu(ContextMenuKind::Media);
+    // Native context menus (issue #12). Upstream removed the observable WebView::Menu/Action data model
+    // (commit f459ca4394); the engine now reports a populated WebView::ContextMenuRequest through
+    // ViewImplementation::did_request_context_menu on a secondary click. WebViewBridge overrides that virtual and
+    // forwards the request here (on_context_menu_request). We build the native BPopUpMenu model from it, modelled on
+    // UI/Qt/ContextMenus.cpp. See ui-src/requests/chrome-menus.md for the WebViewBridge hook this depends on.
+    m_view->on_context_menu_request = [this](WebView::ContextMenuRequest request) { handle_context_menu_request(request); };
 
     // A dead WebContent process leaves the tab with no recovery path. LibWebView abandons the page and reports
     // the crash so the chrome can offer a reload: on_web_content_crashed fires once when the process is lost
@@ -257,11 +302,12 @@ void Tab::install_view_callbacks()
         send(message);
     };
 
-    // The result of a line typed at the console prompt (js_console_input). WebContent evaluates it and returns the
-    // serialized value here; forward it to the window, which shows it under the active tab's console.
-    m_view->on_received_js_console_result = [this](JsonValue result) {
+    // The result of a line typed at the console prompt (js_console_input). The payload changed from a JsonValue to a
+    // WebView::DebuggerValue (the DevTools debugger grip): a typed union of undefined/null/boolean/number/string/
+    // bigint/object. Flatten it to a display string the console window can show without a LibWebView type.
+    m_view->on_received_js_console_result = [this](WebView::DebuggerValue result) {
         BMessage message(kMsgConsoleResult);
-        message.AddString("text", result.serialized().to_byte_string().characters());
+        message.AddString("text", debugger_value_to_display_string(result).characters());
         send(message);
     };
 
@@ -299,111 +345,243 @@ void Tab::install_view_callbacks()
     };
 }
 
-WebView::Menu& Tab::context_menu_for(ContextMenuKind kind)
+// Build a native context menu from one WebView::ContextMenuRequest and hand it to the window (issue #12). The engine
+// no longer owns prebuilt menus; it reports what was clicked (page/link/image/media, the hovered URLs and navigation
+// descriptors, selection, editability, spelling, media state) and the chrome decides what to offer. This mirrors the
+// structure of UI/Qt/ContextMenus.cpp. Each actionable item gets a slot in m_context_menu_actions; its index travels
+// in the BMessage and comes back through activate_context_menu_action, which runs the slot on this (Core) thread.
+// The BMessage wire format (item kind 0 = item, 2 = separator, with index/label/enabled/checkable/checked) is the one
+// BrowserWindow::populate_context_menu already consumes, so the window side is unchanged.
+//
+// Not yet ported here (lower value, higher risk without a compiler; tracked for follow-up under their feature
+// issues): the "Search for <text>" item (needs search-engine query formatting), dictionary "Look Up", the
+// copy-link-to-text-fragment item, and extension context-menu items (#51). These are additive menu entries; their
+// absence does not affect the page, copy/open/save/edit/inspect/media/spelling actions below, or any #6/#7/#10-#15 flow.
+void Tab::handle_context_menu_request(WebView::ContextMenuRequest const& request)
 {
-    switch (kind) {
-    case ContextMenuKind::Page:
-        return m_view->page_context_menu();
-    case ContextMenuKind::Link:
-        return m_view->link_context_menu();
-    case ContextMenuKind::SelectedTextLink:
-        return m_view->selected_text_link_context_menu();
-    case ContextMenuKind::Image:
-        return m_view->image_context_menu();
-    case ContextMenuKind::Media:
-        return m_view->media_context_menu();
-    }
-    return m_view->page_context_menu();
-}
+    using WebView::ContextMenuKind;
+    using WebView::ContextMenuMediaAction;
 
-// The engine owns the five context menus and their actions (LibWebView/ViewImplementation.cpp): on a secondary
-// click it fills in the hovered link/image URL, bitmap and action state, then calls Menu::on_activation with the
-// widget-space click position -- but only `if (on_activation)`. Setting on_activation is the whole fix (issue #12):
-// without it the secondary click reached only JS and no native menu appeared. Menus are a window-thread (BView)
-// concern and the actions are Core-thread state, so the tree is serialized into a BMessage here and the window pops
-// up a BPopUpMenu; a selection posts back to activate the matching Action on this (Core) thread.
-void Tab::install_context_menu(ContextMenuKind kind)
-{
-    context_menu_for(kind).on_activation = [this, kind](Gfx::IntPoint widget_position) {
-        request_context_menu(kind, widget_position);
-    };
-}
-
-// Pre-order walk of the menu tree. Every Action advances the counter whether visible or not, so the index the
-// window sends back resolves to the same Action in activate_menu_level; only visible actions and non-empty submenus
-// are emitted for display.
-void Tab::serialize_menu_level(WebView::Menu& menu, BMessage& out, i32& counter)
-{
-    for (auto& item : menu.items()) {
-        item.visit(
-            [&](NonnullRefPtr<WebView::Action>& action) {
-                auto index = counter++;
-                if (!action->visible())
-                    return;
-                BMessage entry;
-                entry.AddInt32("kind", 0);
-                entry.AddInt32("index", index);
-                entry.AddString("label", ByteString { action->text() }.characters());
-                entry.AddBool("enabled", action->enabled());
-                if (action->is_checkable()) {
-                    entry.AddBool("checkable", true);
-                    entry.AddBool("checked", action->checked());
-                }
-                out.AddMessage("item", &entry);
-            },
-            [&](NonnullRefPtr<WebView::Menu>& submenu) {
-                BMessage entry;
-                entry.AddInt32("kind", 1);
-                entry.AddString("title", ByteString { submenu->title() }.characters());
-                serialize_menu_level(*submenu, entry, counter);
-                if (submenu->visible())
-                    out.AddMessage("item", &entry);
-            },
-            [&](WebView::Separator) {
-                BMessage entry;
-                entry.AddInt32("kind", 2);
-                out.AddMessage("item", &entry);
-            });
-    }
-}
-
-void Tab::request_context_menu(ContextMenuKind kind, Gfx::IntPoint widget_position)
-{
-    BMessage request(kMsgShowContextMenu);
-    request.AddInt32("kind", static_cast<int32>(kind));
-    request.AddInt32("x", widget_position.x());
-    request.AddInt32("y", widget_position.y());
+    m_context_menu_actions.clear();
     BMessage menu;
-    i32 counter = 0;
-    serialize_menu_level(context_menu_for(kind), menu, counter);
-    request.AddMessage("menu", &menu);
-    send(request);
-}
 
-bool Tab::activate_menu_level(WebView::Menu& menu, i32 target, i32& counter)
-{
-    for (auto& item : menu.items()) {
-        auto done = item.visit(
-            [&](NonnullRefPtr<WebView::Action>& action) {
-                if (counter++ != target)
-                    return false;
-                action->activate();
-                return true;
-            },
-            [&](NonnullRefPtr<WebView::Menu>& submenu) {
-                return activate_menu_level(*submenu, target, counter);
-            },
-            [&](WebView::Separator) { return false; });
-        if (done)
-            return true;
+    auto add_item = [&](ByteString const& label, bool enabled, Function<void()> action) {
+        auto index = static_cast<i32>(m_context_menu_actions.size());
+        m_context_menu_actions.append(move(action));
+        BMessage entry;
+        entry.AddInt32("kind", 0);
+        entry.AddInt32("index", index);
+        entry.AddString("label", label.characters());
+        entry.AddBool("enabled", enabled);
+        menu.AddMessage("item", &entry);
+    };
+    auto add_checkable = [&](ByteString const& label, bool checked, Function<void()> action) {
+        auto index = static_cast<i32>(m_context_menu_actions.size());
+        m_context_menu_actions.append(move(action));
+        BMessage entry;
+        entry.AddInt32("kind", 0);
+        entry.AddInt32("index", index);
+        entry.AddString("label", label.characters());
+        entry.AddBool("enabled", true);
+        entry.AddBool("checkable", true);
+        entry.AddBool("checked", checked);
+        menu.AddMessage("item", &entry);
+    };
+    // Separators are emitted freely; BrowserWindow::populate_context_menu coalesces leading and repeated separators.
+    auto add_separator = [&] {
+        BMessage entry;
+        entry.AddInt32("kind", 2);
+        menu.AddMessage("item", &entry);
+    };
+
+    auto add_open_url_actions = [&](URL::URL const& url, Optional<Web::HTML::PreparedNavigationDescriptor> const& navigation) {
+        add_item("Open Link in New Tab", true, [this, url, navigation] {
+            if (navigation.has_value())
+                m_view->open_navigation_in_new_tab(*navigation, Web::HTML::ActivateTab::No);
+            else
+                m_view->open_url_in_new_tab(url, Web::HTML::ActivateTab::No);
+        });
+        if (m_view->is_private() == WebView::IsPrivate::No) {
+            add_item("Open Link in New Window", true, [this, url, navigation] {
+                if (navigation.has_value())
+                    m_view->open_navigation_in_new_window(*navigation, WebView::IsPrivate::No);
+                else
+                    m_view->open_url_in_new_window(url, WebView::IsPrivate::No);
+            });
+        }
+    };
+
+    auto add_link_actions = [&](Web::HTML::PreparedNavigationDescriptor const& navigation) {
+        auto url = navigation.url;
+        ByteString copy_label = [&] {
+            switch (WebView::url_type(url)) {
+            case WebView::URLType::Email:
+                return ByteString { "Copy Email Address" };
+            case WebView::URLType::Telephone:
+                return ByteString { "Copy Phone Number" };
+            default:
+                return ByteString { "Copy Link" };
+            }
+        }();
+        add_open_url_actions(url, navigation);
+        add_separator();
+        add_item(copy_label, true, [url] { copy_text_to_system_clipboard(WebView::url_text_to_copy(url)); });
+        add_item("Download Linked File", true, [this, url] { m_view->download_url(url, WebView::ViewImplementation::PromptForPath::No); });
+        add_item("Save Link As…", true, [this, url] { m_view->download_url(url, WebView::ViewImplementation::PromptForPath::Yes); });
+    };
+
+    auto add_text_edit_actions = [&](bool is_editable, bool has_selected_text) {
+        if (is_editable)
+            add_item("Cut", true, [this] { m_view->cut_selection(); });
+        if (is_editable || has_selected_text)
+            add_item("Copy", true, [this] { m_view->copy_selection(); });
+        if (is_editable) {
+            add_item("Paste", true, [this] { m_view->paste_from_clipboard(Web::Clipboard::PasteMode::AllMimeTypes); });
+            add_item("Paste and Match Style", true, [this] { m_view->paste_from_clipboard(Web::Clipboard::PasteMode::PlainTextOnly); });
+            add_item("Select All", true, [this] { m_view->select_all(); });
+        }
+    };
+
+    auto add_spelling_actions = [&] {
+        if (!request.misspelled_word.has_value())
+            return;
+        for (auto const& guess : request.spelling_guesses)
+            add_item(guess.to_byte_string(), true, [this, guess] { m_view->replace_context_menu_misspelling(guess); });
+        if (request.spelling_guesses.is_empty())
+            add_item("No Guesses Found", false, [] { });
+        add_separator();
+        auto word = *request.misspelled_word;
+        add_item("Ignore Spelling", true, [this, word] { m_view->ignore_misspelling(word); });
+        add_item("Learn Spelling", true, [this, word] { m_view->learn_misspelling(word); });
+    };
+
+    auto add_inspect_element = [&] {
+        if (!request.can_inspect_element)
+            return;
+        add_separator();
+        add_item("Inspect Element", true, [this] { m_view->inspect_context_menu_element(); });
+    };
+
+    auto build_page_menu = [&] {
+        bool is_about_page = !request.is_editable && !request.selected_text.has_value();
+        add_spelling_actions();
+        if (is_about_page) {
+            add_separator();
+            add_item("Back", m_view->can_navigate_back(), [this] { go_back(); });
+            add_item("Forward", m_view->can_navigate_forward(), [this] { go_forward(); });
+            add_item("Reload", true, [this] { m_view->reload(); });
+        }
+        add_separator();
+        add_text_edit_actions(request.is_editable, request.selected_text.has_value());
+        add_separator();
+        if (is_about_page)
+            add_item("View Source", m_view->can_view_source(), [this] { m_view->get_source(); });
+        add_inspect_element();
+    };
+
+    auto build_selected_text_link_menu = [&](URL::URL const& url) {
+        add_open_url_actions(url, {});
+        add_separator();
+        add_text_edit_actions(request.is_editable, true);
+        add_inspect_element();
+    };
+
+    auto build_link_menu = [&] {
+        add_link_actions(*request.link_navigation);
+        add_inspect_element();
+    };
+
+    auto build_image_menu = [&] {
+        auto navigation = *request.navigation;
+        auto url = navigation.url;
+        if (request.link_navigation.has_value()) {
+            add_link_actions(*request.link_navigation);
+            add_separator();
+        }
+        add_item("Open Image in New Tab", true, [this, navigation] { m_view->open_navigation_in_new_tab(navigation, Web::HTML::ActivateTab::No); });
+        add_item("Open Image", true, [this, navigation] { m_view->load(navigation); });
+        add_separator();
+        add_item("Copy Image", request.image_can_be_copied, [this] { m_view->copy_context_menu_image(); });
+        add_item("Copy Image Address", true, [url] { copy_text_to_system_clipboard(WebView::url_text_to_copy(url)); });
+        add_item("Save Image As…", true, [this, url, mime = request.image_mime_type] { m_view->download_url(url, WebView::ViewImplementation::PromptForPath::Yes, mime); });
+        add_inspect_element();
+    };
+
+    auto build_media_menu = [&] {
+        auto const& media = *request.media;
+        auto media_action = [this](ContextMenuMediaAction action) {
+            return [this, action] { m_view->do_context_menu_media_action(action); };
+        };
+        add_item(media.is_playing ? ByteString { "Pause" } : ByteString { "Play" }, true, media_action(ContextMenuMediaAction::TogglePlay));
+        add_item(media.is_muted ? ByteString { "Unmute" } : ByteString { "Mute" }, true, media_action(ContextMenuMediaAction::ToggleMute));
+        add_item(media.has_user_agent_controls ? ByteString { "Hide Controls" } : ByteString { "Show Controls" }, true, media_action(ContextMenuMediaAction::ToggleControls));
+        add_checkable("Loop", media.is_looping, media_action(ContextMenuMediaAction::ToggleLoop));
+        add_separator();
+        if (media.is_picture_in_picture)
+            add_item("Exit Picture in Picture", true, media_action(ContextMenuMediaAction::TogglePictureInPicture));
+        else if (media.can_enter_picture_in_picture)
+            add_item("Picture in Picture", true, media_action(ContextMenuMediaAction::TogglePictureInPicture));
+        if (media.is_video && media.is_fullscreen)
+            add_item("Exit Full Screen", true, media_action(ContextMenuMediaAction::ToggleFullscreen));
+        else if (media.is_video)
+            add_item("Full Screen", true, media_action(ContextMenuMediaAction::ToggleFullscreen));
+        if (media.media_url.has_value()) {
+            add_separator();
+            auto url = *media.media_url;
+            if (request.navigation.has_value()) {
+                auto navigation = *request.navigation;
+                add_item(media.is_video ? ByteString { "Open Video in New Tab" } : ByteString { "Open Audio in New Tab" }, true, [this, navigation] { m_view->open_navigation_in_new_tab(navigation, Web::HTML::ActivateTab::No); });
+                add_item(media.is_video ? ByteString { "Open Video" } : ByteString { "Open Audio" }, true, [this, navigation] { m_view->load(navigation); });
+            }
+            add_item(media.is_video ? ByteString { "Copy Video Address" } : ByteString { "Copy Audio Address" }, true, [url] { copy_text_to_system_clipboard(WebView::url_text_to_copy(url)); });
+        }
+        add_inspect_element();
+    };
+
+    switch (request.kind) {
+    case ContextMenuKind::Page:
+        if (request.selected_text.has_value()) {
+            if (auto url = WebView::url_from_text(*request.selected_text); url.has_value()) {
+                build_selected_text_link_menu(*url);
+                break;
+            }
+        }
+        build_page_menu();
+        break;
+    case ContextMenuKind::Link:
+        if (request.link_navigation.has_value())
+            build_link_menu();
+        else
+            build_page_menu();
+        break;
+    case ContextMenuKind::Image:
+        if (request.navigation.has_value())
+            build_image_menu();
+        else
+            build_page_menu();
+        break;
+    case ContextMenuKind::Media:
+        if (request.media.has_value())
+            build_media_menu();
+        else
+            build_page_menu();
+        break;
     }
-    return false;
+
+    BMessage request_message(kMsgShowContextMenu);
+    request_message.AddInt32("kind", static_cast<int32>(request.kind));
+    request_message.AddInt32("x", request.widget_position.x());
+    request_message.AddInt32("y", request.widget_position.y());
+    request_message.AddMessage("menu", &menu);
+    send(request_message);
 }
 
-void Tab::activate_context_menu_action(ContextMenuKind kind, i32 index)
+void Tab::activate_context_menu_action(ContextMenuKind, i32 index)
 {
-    i32 counter = 0;
-    activate_menu_level(context_menu_for(kind), index, counter);
+    if (index < 0 || static_cast<size_t>(index) >= m_context_menu_actions.size())
+        return;
+    if (auto& action = m_context_menu_actions[index]; action)
+        action();
 }
 
 void Tab::request_history_menu(i32 direction, float x, float y)
@@ -412,14 +590,14 @@ void Tab::request_history_menu(i32 direction, float x, float y)
     message.AddInt32("direction", direction);
     message.AddFloat("x", x);
     message.AddFloat("y", y);
-    // -1/+1 only (ViewImplementation.cpp VERIFYs it); clamp defensively so a stray value cannot abort.
-    auto const items = m_view->session_history_traversal_menu_items(direction < 0 ? -1 : 1);
+    // -1/+1 only (ViewImplementation.cpp VERIFYs it); clamp defensively so a stray value cannot abort. The method was
+    // renamed from session_history_traversal_menu_items, and SessionHistoryTraversalItem no longer carries a title --
+    // it is now just { i32 step; URL::URL url; } -- so the menu labels each entry with the entry's URL.
+    auto const items = m_view->session_history_traversal_items(direction < 0 ? -1 : 1);
     for (auto const& item : items) {
         BMessage entry;
         entry.AddInt32("step", item.step);
-        // Title falls back to the URL inside the engine; keep whichever it gave, labelled for the menu.
-        auto label = item.title.is_empty() ? item.url : item.title;
-        entry.AddString("label", ByteString { label }.characters());
+        entry.AddString("label", item.url.serialize_for_display().characters());
         message.AddMessage("item", &entry);
     }
     send(message);
@@ -490,9 +668,10 @@ void Tab::publish_url()
 
 void Tab::publish_navigation_state()
 {
+    // Back/forward enablement is plain state on the view now (the observable WebView::Action was removed upstream).
     BMessage message(kMsgTabNavState);
-    message.AddBool("back", m_view->navigate_back_action().enabled());
-    message.AddBool("forward", m_view->navigate_forward_action().enabled());
+    message.AddBool("back", m_view->can_navigate_back());
+    message.AddBool("forward", m_view->can_navigate_forward());
     send(message);
 }
 
@@ -553,8 +732,10 @@ void Tab::publish_favicon(Optional<Gfx::Bitmap const&> favicon)
 // speaker glyph when either holds and toggles mute on a click (toggle_mute()).
 void Tab::publish_audio_state()
 {
+    // "playing" now comes from the PlayingAudio tab indicator (tracked in m_audio_playing); the view no longer
+    // exposes audio_play_state(). Mute state is still read directly.
     BMessage message(kMsgTabAudio);
-    message.AddBool("playing", m_view->audio_play_state() == Web::HTML::AudioPlayState::Playing);
+    message.AddBool("playing", m_audio_playing);
     message.AddBool("muted", m_view->page_mute_state() == Web::HTML::MuteState::Muted);
     send(message);
 }
@@ -587,9 +768,8 @@ void Tab::find_in_page_previous()
 void Tab::find_in_page_end()
 {
     VERIFY(Application::is_core_thread());
-    // This engine revision has no dedicated end-find call; an empty query clears the match highlight
-    // (LibWeb Page::find_in_page: an empty string takes the clear_selection() path).
-    m_view->find_in_page(Utf16String {}, AK::CaseSensitivity::CaseInsensitive);
+    // This engine revision has a dedicated call to end find-in-page and clear the match highlight.
+    m_view->find_in_page_end();
 }
 
 void Tab::publish_find_result(size_t current_match_index, Optional<size_t> const& total_match_count)
@@ -649,16 +829,14 @@ void Tab::navigate_from_user_input(String const& input)
 
 void Tab::go_back()
 {
-    auto& action = m_view->navigate_back_action();
-    if (action.enabled())
-        action.activate(); // traverse_the_history_by_delta(-1) (ViewImplementation.cpp:3603-3610)
+    if (m_view->can_navigate_back())
+        m_view->traverse_the_history_by_delta(-1);
 }
 
 void Tab::go_forward()
 {
-    auto& action = m_view->navigate_forward_action();
-    if (action.enabled())
-        action.activate();
+    if (m_view->can_navigate_forward())
+        m_view->traverse_the_history_by_delta(1);
 }
 
 void Tab::reload_or_stop()
@@ -696,8 +874,10 @@ void Tab::request_close()
     resolve_pending_external_url_requests();
 
     if (!m_view->needs_beforeunload_check()) {
-        auto close = m_view->prepare_for_immediate_close();
-        m_model.definitely_close_tab(m_id, move(close));
+        // prepare_for_immediate_close() now returns void (it used to hand back a close continuation); it performs the
+        // teardown itself, so just close the tab afterward.
+        m_view->prepare_for_immediate_close();
+        m_model.definitely_close_tab(m_id);
         return;
     }
     // First request: let WebContent run beforeunload and shut down cleanly; on_close follows.
@@ -903,7 +1083,9 @@ void Tab::request_select_dropdown(Gfx::IntPoint content_position, i32 minimum_wi
 
 void Tab::select_dropdown_closed(Optional<u32> selected_id)
 {
-    m_view->select_dropdown_closed(selected_id);
+    // select_dropdown_closed now takes the engine's request id first; it was stashed when on_request_select_dropdown
+    // fired. The window still replies with the chosen option id alone, so the id is threaded in from here.
+    m_view->select_dropdown_closed(m_select_dropdown_request_id, selected_id);
 }
 
 // Omnibox autocomplete (issue #7). WebView::Autocomplete fuses local history/bookmark matches with the configured
