@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>New Tab</title>
+        <link rel="icon" type="image/png" href="resource://icons/48x48/app-browser.png" />
+        <style>
+            :root {
+                color-scheme: light dark;
+                --bg: #f6f6f6;
+                --fg: #1a1a1a;
+                --muted: #6b6b6b;
+                --field-bg: #ffffff;
+                --field-border: #cfcfcf;
+                --field-focus: #4b7bec;
+                --tile-bg: #ffffff;
+                --tile-border: #e2e2e2;
+                --tile-hover: #eef2fb;
+                --shadow: rgba(0, 0, 0, 0.08);
+            }
+            @media (prefers-color-scheme: dark) {
+                :root {
+                    --bg: #1e1e1e;
+                    --fg: #ececec;
+                    --muted: #9a9a9a;
+                    --field-bg: #2a2a2a;
+                    --field-border: #3d3d3d;
+                    --field-focus: #6f9bff;
+                    --tile-bg: #2a2a2a;
+                    --tile-border: #3a3a3a;
+                    --tile-hover: #333a47;
+                    --shadow: rgba(0, 0, 0, 0.4);
+                }
+            }
+            * { box-sizing: border-box; }
+            html, body { height: 100%; margin: 0; }
+            body {
+                background: var(--bg);
+                color: var(--fg);
+                font-family: "Noto Sans", system-ui, "DejaVu Sans", sans-serif;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: flex-start;
+                padding: 12vh 24px 48px;
+                -webkit-font-smoothing: antialiased;
+            }
+            .wordmark {
+                font-size: 30px;
+                font-weight: 600;
+                letter-spacing: 0.3px;
+                margin-bottom: 28px;
+                user-select: none;
+            }
+            .wordmark .accent { color: var(--field-focus); }
+            form {
+                width: 100%;
+                max-width: 560px;
+                position: relative;
+            }
+            #q {
+                width: 100%;
+                font-size: 17px;
+                padding: 14px 18px;
+                border-radius: 24px;
+                border: 1px solid var(--field-border);
+                background: var(--field-bg);
+                color: var(--fg);
+                outline: none;
+                box-shadow: 0 1px 3px var(--shadow);
+            }
+            #q:focus {
+                border-color: var(--field-focus);
+                box-shadow: 0 0 0 3px rgba(75, 123, 236, 0.28);
+            }
+            .hint {
+                text-align: center;
+                color: var(--muted);
+                font-size: 13px;
+                margin-top: 12px;
+            }
+            .tiles {
+                margin-top: 40px;
+                width: 100%;
+                max-width: 560px;
+                display: grid;
+                grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+                gap: 14px;
+            }
+            .tile {
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                gap: 8px;
+                padding: 14px 8px;
+                border-radius: 12px;
+                border: 1px solid var(--tile-border);
+                background: var(--tile-bg);
+                color: inherit;
+                text-decoration: none;
+                transition: background 0.12s ease;
+            }
+            .tile:hover { background: var(--tile-hover); }
+            .badge {
+                width: 42px;
+                height: 42px;
+                border-radius: 50%;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                font-size: 20px;
+                font-weight: 600;
+                color: #fff;
+            }
+            .tile .label {
+                font-size: 12.5px;
+                color: var(--fg);
+                text-align: center;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                max-width: 100%;
+            }
+        </style>
+    </head>
+    <body>
+        <div class="wordmark">Lady<span class="accent">bird</span></div>
+        <form id="search" autocomplete="off">
+            <input
+                id="q"
+                type="text"
+                autofocus
+                spellcheck="false"
+                aria-label="Search or enter address"
+                placeholder="Search or enter address" />
+            <div class="hint">Type a web address, or search terms and press Enter</div>
+        </form>
+        <div class="tiles" id="tiles"></div>
+        <script>
+            "use strict";
+
+            // Curated starter links. A static new-tab page has no IPC channel to the
+            // browser's history or bookmark store (those are served to the dynamic
+            // about:history / about:bookmarks WebUI pages, not to this static page),
+            // so most-visited tiles cannot be populated live here. These are sensible
+            // defaults a user can replace by setting a custom new-tab URL.
+            var LINKS = [
+                { label: "Haiku", url: "https://www.haiku-os.org/", color: "#ff9800" },
+                { label: "Ladybird", url: "https://ladybird.org/", color: "#4b7bec" },
+                { label: "GitHub", url: "https://github.com/", color: "#333333" },
+                { label: "Wikipedia", url: "https://www.wikipedia.org/", color: "#777777" },
+                { label: "DuckDuckGo", url: "https://duckduckgo.com/", color: "#de5833" },
+                { label: "Hacker News", url: "https://news.ycombinator.com/", color: "#ff6600" }
+            ];
+
+            function looksLikeUrl(text) {
+                if (/\s/.test(text)) return false;
+                if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(text)) return true;
+                if (text === "localhost" || text.indexOf("localhost:") === 0) return true;
+                // host[:port][/path] with a dot in the host part.
+                var host = text.split(/[/?#]/)[0];
+                return host.indexOf(".") > 0 && !/\s/.test(host);
+            }
+
+            function destinationFor(raw) {
+                var text = raw.trim();
+                if (!text) return null;
+                if (looksLikeUrl(text)) {
+                    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(text)) return text;
+                    return "https://" + text;
+                }
+                return "https://duckduckgo.com/?q=" + encodeURIComponent(text);
+            }
+
+            document.getElementById("search").addEventListener("submit", function (event) {
+                event.preventDefault();
+                var dest = destinationFor(document.getElementById("q").value);
+                if (dest) window.location.assign(dest);
+            });
+
+            var tiles = document.getElementById("tiles");
+            LINKS.forEach(function (link) {
+                var a = document.createElement("a");
+                a.className = "tile";
+                a.href = link.url;
+
+                var badge = document.createElement("span");
+                badge.className = "badge";
+                badge.style.background = link.color;
+                badge.textContent = link.label.charAt(0);
+
+                var label = document.createElement("span");
+                label.className = "label";
+                label.textContent = link.label;
+
+                a.appendChild(badge);
+                a.appendChild(label);
+                tiles.appendChild(a);
+            });
+        </script>
+    </body>
+</html>
