@@ -123,10 +123,10 @@ index 605ee37..82ea00d 100644
  endif()
 diff --git a/UI/Haiku/Application.cpp b/UI/Haiku/Application.cpp
 new file mode 100644
-index 0000000000..643639426e
+index 0000000000..f0ce6b6ae2
 --- /dev/null
 +++ b/UI/Haiku/Application.cpp
-@@ -0,0 +1,573 @@
+@@ -0,0 +1,640 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -139,6 +139,7 @@ index 0000000000..643639426e
 +#include <LibWebView/BrowsingSession.h>
 +#include <LibWebView/FileDownloader.h>
 +#include <LibWebView/ProcessManager.h>
++#include <LibWebView/ExternalURLHandler.h>
 +#include <LibWebView/SessionStore.h>
 +#include <UI/Haiku/DownloadManager.h>
 +#include <LibWebView/Options.h>
@@ -152,9 +153,13 @@ index 0000000000..643639426e
 +
 +#include <Alert.h>
 +#include <Application.h>
++#include <Bitmap.h>
 +#include <Clipboard.h>
++#include <DataIO.h>
 +#include <Entry.h>
 +#include <Path.h>
++#include <Roster.h>
++#include <TranslationUtils.h>
 +
 +namespace Ladybird {
 +
@@ -618,6 +623,54 @@ index 0000000000..643639426e
 +    window->send_to_window(status);
 +}
 +
++namespace {
++
++// Opens an external-scheme URL through Haiku's registered handler. Haiku models each scheme as the MIME type
++// "application/x-vnd.Be.URL.<scheme>"; be_roster launches that type's preferred application with the URL as its
++// argument. launch() runs on the Core thread (the engine calls it after on_complete(true)); be_roster is a
++// thread-safe messenger to the registrar.
++class HaikuExternalURLHandler final : public WebView::ExternalURLHandler {
++public:
++    HaikuExternalURLHandler(ByteString mime_type, String application_name)
++        : WebView::ExternalURLHandler(move(application_name), false)
++        , m_mime_type(move(mime_type))
++    {
++    }
++
++    virtual void launch(URL::URL const& url, LaunchCallback callback) const override
++    {
++        bool launched = false;
++        if (be_roster) {
++            auto serialized = url.to_byte_string();
++            char* argv = const_cast<char*>(serialized.characters());
++            status_t status = be_roster->Launch(m_mime_type.characters(), 1, &argv);
++            launched = status == B_OK || status == B_ALREADY_RUNNING;
++        }
++        callback(launched);
++    }
++
++private:
++    ByteString m_mime_type;
++};
++
++}
++
++// mailto:, and any scheme Haiku has a registered handler for, are opened by that application, not by us. If no
++// application is registered the callback gets nullptr and the engine shows its own "no application" dialog.
++void Application::resolve_external_url_handler(URL::URL const& url, WebView::ExternalURLHandlerCallback callback) const
++{
++    auto mime_type = ByteString::formatted("application/x-vnd.Be.URL.{}", url.scheme());
++    RefPtr<WebView::ExternalURLHandler> handler;
++    if (be_roster) {
++        entry_ref ref;
++        if (be_roster->FindApp(mime_type.characters(), &ref) == B_OK) {
++            auto name = String::from_utf8(StringView { ref.name, strlen(ref.name) });
++            handler = adopt_ref(*new HaikuExternalURLHandler(move(mime_type), name.is_error() ? String {} : name.release_value()));
++        }
++    }
++    callback(move(handler));
++}
++
 +// Haiku has one system clipboard; there is no X11-style selection buffer.
 +bool Application::supports_clipboard_type(ClipboardType type) const
 +{
@@ -690,8 +743,22 @@ index 0000000000..643639426e
 +        for (auto const& representation : item.system_clipboard_representations) {
 +            // SelectedFile representations only come from desktop file copies (SystemClipboard.h:23-29); BClipboard
 +            // carries bytes, so they stay in-process through the base class below.
-+            if (auto const* bytes = representation.data.get_pointer<ByteString>())
-+                data->AddData(representation.name.to_byte_string().characters(), B_MIME_TYPE, bytes->characters(), bytes->length());
++            auto const* bytes = representation.data.get_pointer<ByteString>();
++            if (!bytes)
++                continue;
++            data->AddData(representation.name.to_byte_string().characters(), B_MIME_TYPE, bytes->characters(), bytes->length());
++            // "Copy Image" hands us PNG bytes (ViewImplementation.cpp CopyImage). Native Haiku apps (ShowImage,
++            // WonderBrush) paste an archived BBitmap under "image/bitmap", not raw PNG, so decode it once with the
++            // Translation Kit and add that representation too.
++            if (representation.name == "image/png"sv) {
++                BMemoryIO source(bytes->characters(), bytes->length());
++                if (BBitmap* bitmap = BTranslationUtils::GetBitmap(&source)) {
++                    BMessage archive;
++                    if (bitmap->Archive(&archive, true) == B_OK)
++                        data->AddMessage("image/bitmap", &archive);
++                    delete bitmap;
++                }
++            }
 +        }
 +        be_clipboard->Commit();
 +    }
@@ -702,10 +769,10 @@ index 0000000000..643639426e
 +}
 diff --git a/UI/Haiku/Application.h b/UI/Haiku/Application.h
 new file mode 100644
-index 0000000000..d8fcf4096a
+index 0000000000..0abd010723
 --- /dev/null
 +++ b/UI/Haiku/Application.h
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,136 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -722,6 +789,7 @@ index 0000000000..d8fcf4096a
 +#include <AK/Vector.h>
 +#include <LibURL/URL.h>
 +#include <LibWebView/Application.h>
++#include <LibWebView/ExternalURLHandler.h>
 +
 +#include <OS.h>
 +
@@ -823,6 +891,9 @@ index 0000000000..d8fcf4096a
 +    virtual Web::Clipboard::SystemClipboardItem clipboard_item() const override;
 +    virtual void insert_clipboard_item(Web::Clipboard::SystemClipboardItem) override;
 +
++    // mailto: and other external schemes are opened by Haiku's registered handler application.
++    virtual void resolve_external_url_handler(URL::URL const&, WebView::ExternalURLHandlerCallback) const override;
++
 +    static status_t be_application_thread_entry(void*);
 +
 +    thread_id m_be_application_thread { -1 };
@@ -840,10 +911,10 @@ index 0000000000..d8fcf4096a
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..b9e5b00c9f
+index 0000000000..6e2a24dcf2
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,1791 @@
+@@ -0,0 +1,1825 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1463,6 +1534,15 @@ index 0000000000..b9e5b00c9f
 +        m_location->TextView()->SelectAll();
 +}
 +
++void BrowserWindow::apply_theme_color(TabState const& state)
++{
++    // Tint the tab strip with the page's theme-color, or clear back to the system colour when the page has none.
++    if (state.has_theme_color)
++        m_tab_strip->set_theme_color(state.theme_color);
++    else
++        m_tab_strip->set_theme_color({});
++}
++
 +void BrowserWindow::apply_current_tab_state()
 +{
 +    if (!m_current_tab_id.has_value())
@@ -1487,6 +1567,7 @@ index 0000000000..b9e5b00c9f
 +    if (m_progress != nullptr)
 +        m_progress->set_loading(state.loading);
 +    update_security_indicator();
++    apply_theme_color(state);
 +}
 +
 +void BrowserWindow::focus_and_restore_location()
@@ -2069,6 +2150,30 @@ index 0000000000..b9e5b00c9f
 +    case kMsgExitFullscreen:
 +        exit_fullscreen(tab_id);
 +        return;
++    case kMsgThemeColor:
++        if (auto it = m_tabs.find(tab_id); it != m_tabs.end()) {
++            it->value.has_theme_color = message->GetBool("has", false);
++            if (it->value.has_theme_color)
++                it->value.theme_color = rgb_color { static_cast<uint8>(message->GetInt32("r", 0)), static_cast<uint8>(message->GetInt32("g", 0)), static_cast<uint8>(message->GetInt32("b", 0)), 255 };
++            if (is_current)
++                apply_theme_color(it->value);
++        }
++        return;
++    case kMsgExternalUrl: {
++        // The engine resolved a launcher and holds the navigation until on_complete runs; this only raises the
++        // native confirm dialog (blocking, like the <select> menu) and relays the choice to the Core thread.
++        auto request_id = message->GetUInt64("req", 0);
++        BString body;
++        body << message->GetString("initiator", "This page") << " wants to open a "
++             << message->GetString("scheme", "") << ": link with " << message->GetString("app", "another application")
++             << ".\n\n" << message->GetString("url", "");
++        auto* alert = new BAlert("Open external application?", body.String(), "Cancel", "Open", nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
++        alert->SetShortcut(0, B_ESCAPE);
++        int32 which = alert->Go();
++        bool accepted = which == 1;
++        post_to_tab(tab_id, [request_id, accepted](Tab& tab) { tab.external_url_confirmation_closed(request_id, accepted); });
++        return;
++    }
 +
 +    // ---- Omnibox suggestions (Core -> window) ----
 +    case kMsgOmniSuggestions:
@@ -2637,10 +2742,10 @@ index 0000000000..b9e5b00c9f
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000000..0feedaa880
+index 0000000000..5ec71ac1de
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,186 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -2657,6 +2762,7 @@ index 0000000000..0feedaa880
 +#include <UI/Haiku/Bookmarks.h>
 +#include <UI/Haiku/Messages.h>
 +
++#include <InterfaceDefs.h>
 +#include <Messenger.h>
 +#include <String.h>
 +#include <Window.h>
@@ -2717,6 +2823,8 @@ index 0000000000..0feedaa880
 +        bool find_has_result { false };
 +        i64 find_current { 0 };
 +        i64 find_total { -1 };
++        bool has_theme_color { false };
++        rgb_color theme_color { 0, 0, 0, 255 };
 +    };
 +
 +    void post_to_model(Function<void(WindowModel&)>);
@@ -2770,6 +2878,7 @@ index 0000000000..0feedaa880
 +    void reset_console_to_current_tab();         // clear the console and retitle it for the active tab
 +    void forward_to_console(int32 kind, char const* level, char const* text); // append one line if the console exists
 +    void open_profile_prompt(); // the "open window in profile" name prompt (profiles, #7)
++    void apply_theme_color(TabState const&);
 +
 +    u64 m_model_id { 0 };
 +    bool m_is_private { false }; // a private-browsing window: carries a visual marker and an ephemeral session
@@ -2825,10 +2934,10 @@ index 0000000000..0feedaa880
 +}
 diff --git a/UI/Haiku/CMakeLists.txt b/UI/Haiku/CMakeLists.txt
 new file mode 100644
-index 0000000000..a057b305eb
+index 0000000000..49bfa27be0
 --- /dev/null
 +++ b/UI/Haiku/CMakeLists.txt
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,87 @@
 +# Native Haiku (DeBeOS) chrome for Ladybird.
 +#
 +# Threading model, which every file here follows (see Application.h):
@@ -2865,7 +2974,8 @@ index 0000000000..a057b305eb
 +
 +# libbe: BApplication/BWindow/BView/BBitmap/BTextControl/BAlert/BClipboard/BPrintJob.
 +# libtracker: BFilePanel, the native <input type=file> picker (issue #9).
-+# libtranslation: BTranslationUtils::GetBitmapFile loads a screenshot PNG to print (issue #7).
++# libtranslation: BTranslationUtils, used to load a screenshot PNG to print and to store an archived BBitmap on
++# the clipboard for "Copy Image" (issue #7).
 +# Every NEEDED entry becomes a package requirement, so nothing is linked speculatively.
 +target_link_libraries(ladybird PRIVATE be tracker translation LibFileSystem)
 +
@@ -3642,10 +3752,10 @@ index 0000000..0da057d
 
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 0000000000..642e453b1b
+index 0000000000..f234d0cb19
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,144 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -3705,6 +3815,8 @@ index 0000000000..642e453b1b
 +    kMsgShowContextMenu = four_cc('l', 'b', 'X', 'M'), // "tab" u64, "kind" int32, "x"/"y" int32, "menu" message
 +    kMsgEnterFullscreen = four_cc('l', 'b', 'F', 's'), // "tab" u64; Element.requestFullscreen()
 +    kMsgExitFullscreen = four_cc('l', 'b', 'F', 'e'),  // "tab" u64; exitFullscreen()/Esc (engine-initiated)
++    kMsgThemeColor = four_cc('l', 'b', 'u', 'C'),      // "tab" u64, "has" bool, "r"/"g"/"b" int32 (page theme-color)
++    kMsgExternalUrl = four_cc('l', 'b', 'u', 'E'),     // "tab" u64, "req" u64, "url"/"scheme"/"app"/"initiator" string
 +
 +    // BrowserWindow-internal (controls, shortcuts, dialog replies)
 +    kMsgBack = four_cc('l', 'b', 'B', 'k'),
@@ -3731,6 +3843,11 @@ index 0000000000..642e453b1b
 +    kMsgFrameReady = four_cc('l', 'b', 'F', 'r'),
 +    kMsgCursorChanged = four_cc('l', 'b', 'C', 'u'),
 +    kMsgUnhandledKey = four_cc('l', 'b', 'U', 'k'),   // the original B_KEY_DOWN fields ("bytes", "modifiers", ...), re-coded
++    // Link-hover URL preview and tooltips (issue #7 P2, 'u' namespace). Core -> PageView via the surface messenger.
++    kMsgLinkHover = four_cc('l', 'b', 'u', 'H'),      // "url" string
++    kMsgLinkUnhover = four_cc('l', 'b', 'u', 'h'),    // no fields
++    kMsgTooltipShow = four_cc('l', 'b', 'u', 'T'),    // "text" string
++    kMsgTooltipHide = four_cc('l', 'b', 'u', 't'),    // no fields
 +
 +    // Shared browser commands (issue #7 P1/P2). One definition here; the menu bar sends them, the feature that
 +    // owns each one handles it in BrowserWindow::MessageReceived. No payload unless noted.
@@ -3785,10 +3902,10 @@ index 0000000000..642e453b1b
 +}
 diff --git a/UI/Haiku/PageView.cpp b/UI/Haiku/PageView.cpp
 new file mode 100644
-index 0000000..dabdec7
+index 0000000000..e7f36bb2e9
 --- /dev/null
 +++ b/UI/Haiku/PageView.cpp
-@@ -0,0 +1,444 @@
+@@ -0,0 +1,529 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -3803,6 +3920,7 @@ index 0000000..dabdec7
 +#include <UI/Haiku/WebViewBridge.h>
 +
 +#include <Autolock.h>
++#include <String.h>
 +#include <Window.h>
 +
 +namespace Ladybird {
@@ -3925,6 +4043,71 @@ index 0000000..dabdec7
 +        FillRect(BRect(frame_rect.right + 1, update_rect.top, update_rect.right, update_rect.bottom));
 +    if (update_rect.bottom > frame_rect.bottom)
 +        FillRect(BRect(update_rect.left, frame_rect.bottom + 1, min(update_rect.right, frame_rect.right), update_rect.bottom));
++    draw_hover_bubble(update_rect);
++}
++
++// ---- Link-hover URL preview ------------------------------------------------------------------------------------
++
++// The bubble frame: a run along the bottom-left, as wide as the (middle-truncated) URL up to 75% of the view.
++BRect PageView::hover_bubble_frame() const
++{
++    if (m_hover_url.IsEmpty())
++        return BRect();
++    font_height metrics;
++    GetFontHeight(&metrics);
++    float const pad = 5;
++    float const text_height = ceilf(metrics.ascent + metrics.descent);
++    float const max_width = max(60.0f, floorf(Bounds().Width() * 0.75f));
++    BString shown(m_hover_url);
++    TruncateString(&shown, B_TRUNCATE_MIDDLE, max_width - 2 * pad);
++    float const width = min(ceilf(StringWidth(shown.String())) + 2 * pad, Bounds().Width());
++    float const height = text_height + 2 * pad;
++    float const bottom = Bounds().bottom;
++    return BRect(0, bottom - height + 1, width, bottom);
++}
++
++void PageView::set_hover_url(char const* url)
++{
++    BString next(url != nullptr ? url : "");
++    if (next == m_hover_url)
++        return;
++    BRect previous = m_hover_bubble_rect;
++    m_hover_url = next;
++    m_hover_bubble_rect = hover_bubble_frame();
++    BRect dirty = previous;
++    if (m_hover_bubble_rect.IsValid())
++        dirty = dirty.IsValid() ? (dirty | m_hover_bubble_rect) : m_hover_bubble_rect;
++    if (dirty.IsValid())
++        Invalidate(dirty);
++}
++
++// Painted over the page bitmap at the end of Draw(); it is pixels on this BView, not a child view, so it never
++// intercepts the mouse (a child would, and Haiku has no click-through flag). Tooltip colours keep it legible.
++void PageView::draw_hover_bubble(BRect update_rect)
++{
++    if (m_hover_url.IsEmpty())
++        return;
++    BRect frame = hover_bubble_frame();
++    m_hover_bubble_rect = frame;
++    if (!frame.IsValid() || !update_rect.Intersects(frame))
++        return;
++    font_height metrics;
++    GetFontHeight(&metrics);
++    float const pad = 5;
++    BString shown(m_hover_url);
++    TruncateString(&shown, B_TRUNCATE_MIDDLE, frame.Width() - 2 * pad);
++    rgb_color background = ui_color(B_TOOL_TIP_BACKGROUND_COLOR);
++    rgb_color text = ui_color(B_TOOL_TIP_TEXT_COLOR);
++    PushState();
++    SetDrawingMode(B_OP_COPY);
++    SetHighColor(background);
++    FillRect(frame);
++    SetHighColor(tint_color(background, B_DARKEN_2_TINT));
++    StrokeRect(frame);
++    SetHighColor(text);
++    SetLowColor(background);
++    DrawString(shown.String(), BPoint(frame.left + pad, frame.bottom - pad - metrics.descent));
++    PopState();
 +}
 +
 +// ---- Mouse ----------------------------------------------------------------------------------------------------
@@ -4227,6 +4410,25 @@ index 0000000..dabdec7
 +    case B_SELECT_ALL:
 +        post_to_bridge([](WebViewBridge& view) { view.select_all(); });
 +        return;
++    case kMsgLinkHover:
++        set_hover_url(message->GetString("url", ""));
++        return;
++    case kMsgLinkUnhover:
++        set_hover_url(nullptr);
++        return;
++    case kMsgTooltipShow: {
++        char const* text = message->GetString("text", "");
++        if (text != nullptr && text[0] != '\0') {
++            SetToolTip(text);
++            if (auto* tip = ToolTip())
++                ShowToolTip(tip);
++        }
++        return;
++    }
++    case kMsgTooltipHide:
++        HideToolTip();
++        SetToolTip(static_cast<BToolTip*>(nullptr));
++        return;
 +    default:
 +        BView::MessageReceived(message);
 +    }
@@ -4235,10 +4437,10 @@ index 0000000..dabdec7
 +}
 diff --git a/UI/Haiku/PageView.h b/UI/Haiku/PageView.h
 new file mode 100644
-index 0000000..4a206a2
+index 0000000000..5d7c110517
 --- /dev/null
 +++ b/UI/Haiku/PageView.h
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,74 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -4253,6 +4455,7 @@ index 0000000..4a206a2
 +#include <LibWebCommon/Page/InputEvent.h>
 +#include <UI/Haiku/PresentSurface.h>
 +
++#include <String.h>
 +#include <View.h>
 +
 +namespace Ladybird {
@@ -4293,6 +4496,9 @@ index 0000000..4a206a2
 +    void enqueue_key_event(Web::KeyEvent::Type, char const* bytes, int32 num_bytes);
 +    void enqueue_modifier_key_events(uint32 old_modifiers, uint32 new_modifiers);
 +    void enqueue_unmapped_key_event(Web::KeyEvent::Type, BMessage const&);
++    void set_hover_url(char const* url);        // link hover; nullptr/empty clears the bubble
++    void draw_hover_bubble(BRect update_rect);  // bottom-left URL preview, painted over the page bitmap
++    BRect hover_bubble_frame() const;
 +
 +    u64 m_tab_id { 0 };
 +    u64 m_view_id { 0 };
@@ -4303,6 +4509,9 @@ index 0000000..4a206a2
 +    BPoint m_last_mouse_position;
 +    Vector<int32> m_pressed_keys;
 +    BCursor* m_cursor { nullptr };
++
++    BString m_hover_url;       // URL shown in the bottom-left bubble, empty when no link is hovered
++    BRect m_hover_bubble_rect; // last bubble frame, for a tight invalidate when the hover changes
 +};
 +
 +}
@@ -4372,10 +4581,10 @@ index 0000000..c5a21e5
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000000..52dd3ecdbd
+index 0000000000..dec12387ec
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,927 @@
+@@ -0,0 +1,985 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -4395,6 +4604,8 @@ index 0000000000..52dd3ecdbd
 +#include <LibWebView/Application.h>
 +#include <LibWebView/Menu.h>
 +#include <LibWebCommon/HTML/ColorPickerUpdateState.h>
++#include <LibWebView/ExternalURLHandler.h>
++#include <LibURL/Origin.h>
 +#include <LibWebView/URL.h>
 +#include <LibWebView/Utilities.h>
 +#include <UI/Haiku/Application.h>
@@ -4484,7 +4695,13 @@ index 0000000000..52dd3ecdbd
 +    // when the page has no icon (clear it); on_audio_play_state_changed fires when audio starts or stops.
 +    m_view->on_favicon_change = [this](Optional<Gfx::Bitmap const&> favicon) { publish_favicon(favicon); };
 +    m_view->on_audio_play_state_changed = [this](Web::HTML::AudioPlayState) { publish_audio_state(); };
-+    m_view->on_load_start = [this] { m_suppress_dialogs_until_navigation = false; };
++    m_view->on_load_start = [this] {
++        m_suppress_dialogs_until_navigation = false;
++        // Clear any previous page's theme-color tint; a page with a theme-color re-tints when its meta parses.
++        BMessage reset(kMsgThemeColor);
++        reset.AddBool("has", false);
++        send(reset);
++    };
 +    m_view->on_activate_tab = [this] { m_model.activate_tab(m_id); };
 +    m_view->on_close = [this] { m_model.definitely_close_tab(m_id); }; // window.close() (Qt Tab.cpp:798-800)
 +
@@ -4632,6 +4849,39 @@ index 0000000000..52dd3ecdbd
 +    m_view->on_received_js_console_result = [this](JsonValue result) {
 +        BMessage message(kMsgConsoleResult);
 +        message.AddString("text", result.serialized().to_byte_string().characters());
++        send(message);
++    };
++
++    // Theme-color: tint the window chrome with the page's <meta name=theme-color>. Color::Transparent
++    // (alpha 0) is the engine's "no theme-color" signal (Document::obtain_theme_color), so it reverts to the
++    // system colours.
++    m_view->on_theme_color_change = [this](Gfx::Color color) {
++        BMessage message(kMsgThemeColor);
++        bool has = color.alpha() != 0;
++        message.AddBool("has", has);
++        if (has) {
++            message.AddInt32("r", color.red());
++            message.AddInt32("g", color.green());
++            message.AddInt32("b", color.blue());
++        }
++        send(message);
++    };
++
++    // External-scheme navigation (mailto:, and any scheme Haiku has a handler for). The engine has already
++    // resolved a launcher (Application::resolve_external_url_handler) and calls handler->launch() itself once
++    // on_complete(true) runs; this only raises the native confirm dialog and relays the choice. on_complete,
++    // which keeps the handler alive, is parked by id until the window answers.
++    m_view->on_request_external_url_confirmation = [this](URL::URL const& url, URL::Origin const& initiator_origin, WebView::ExternalURLHandler const& handler, Function<void(bool)> on_complete) {
++        auto request_id = m_next_external_url_id++;
++        m_pending_external_url_requests.set(request_id, move(on_complete));
++        BMessage message(kMsgExternalUrl);
++        message.AddUInt64("req", request_id);
++        message.AddString("url", url.to_byte_string().characters());
++        message.AddString("scheme", ByteString { url.scheme() }.characters());
++        auto app_name = handler.application_name();
++        message.AddString("app", app_name.is_empty() ? "another application" : app_name.to_byte_string().characters());
++        auto initiator = initiator_origin.is_opaque() ? ByteString { "This page" } : initiator_origin.serialize().to_byte_string();
++        message.AddString("initiator", initiator.characters());
 +        send(message);
 +    };
 +}
@@ -5030,6 +5280,7 @@ index 0000000000..52dd3ecdbd
 +    resolve_pending_dialog(false);
 +    resolve_pending_file_picker();
 +    resolve_pending_color_picker();
++    resolve_pending_external_url_requests();
 +
 +    if (!m_view->needs_beforeunload_check()) {
 +        auto close = m_view->prepare_for_immediate_close();
@@ -5302,13 +5553,29 @@ index 0000000000..52dd3ecdbd
 +    send(message);
 +}
 +
++void Tab::external_url_confirmation_closed(u64 request_id, bool accepted)
++{
++    auto callback = m_pending_external_url_requests.take(request_id);
++    if (callback.has_value())
++        callback.value()(accepted);
++}
++
++// The tab is closing with a confirm dialog still open: decline every pending request so the engine is not
++// left waiting (and the handler each callback keeps alive is released).
++void Tab::resolve_pending_external_url_requests()
++{
++    for (auto& entry : m_pending_external_url_requests)
++        entry.value(false);
++    m_pending_external_url_requests.clear();
++}
++
 +}
 diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
 new file mode 100644
-index 0000000000..98121b0d19
+index 0000000000..dac7edc9ef
 --- /dev/null
 +++ b/UI/Haiku/Tab.h
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,164 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -5321,6 +5588,8 @@ index 0000000000..98121b0d19
 +#include <AK/NonnullOwnPtr.h>
 +#include <AK/Optional.h>
 +#include <AK/String.h>
++#include <AK/Function.h>
++#include <AK/HashMap.h>
 +#include <AK/Vector.h>
 +#include <LibGfx/Forward.h>
 +#include <LibWebCommon/Forward.h>
@@ -5408,6 +5677,9 @@ index 0000000000..98121b0d19
 +    void request_history_menu(i32 direction, float x, float y);
 +    void traverse_history_to_step(i32 step);
 +
++    // Reply from the window's external-URL confirm dialog; invokes the engine's parked completion callback.
++    void external_url_confirmation_closed(u64 request_id, bool accepted);
++
 +private:
 +    enum class DialogType : u8 {
 +        None,
@@ -5440,6 +5712,7 @@ index 0000000000..98121b0d19
 +    void resolve_pending_file_picker();
 +    void request_select_dropdown(Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items);
 +    void resolve_pending_color_picker();
++    void resolve_pending_external_url_requests();
 +
 +    WindowModel& m_model;
 +    u64 m_id { 0 };
@@ -5461,15 +5734,18 @@ index 0000000000..98121b0d19
 +
 +    WebView::Autocomplete* m_autocomplete { nullptr };
 +    u64 m_autocomplete_token { 0 };
++
++    HashMap<u64, Function<void(bool)>> m_pending_external_url_requests;
++    u64 m_next_external_url_id { 1 };
 +};
 +
 +}
 diff --git a/UI/Haiku/TabStrip.cpp b/UI/Haiku/TabStrip.cpp
 new file mode 100644
-index 0000000000..a98c2f4810
+index 0000000000..d77ca46531
 --- /dev/null
 +++ b/UI/Haiku/TabStrip.cpp
-@@ -0,0 +1,385 @@
+@@ -0,0 +1,399 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -5748,6 +6024,14 @@ index 0000000000..a98c2f4810
 +    PopState();
 +}
 +
++void TabStrip::set_theme_color(Optional<rgb_color> const& color)
++{
++    m_has_theme_color = color.has_value();
++    if (color.has_value())
++        m_theme_color = color.value();
++    Invalidate();
++}
++
 +void TabStrip::FrameResized(float width, float height)
 +{
 +    BView::FrameResized(width, height);
@@ -5756,7 +6040,12 @@ index 0000000000..a98c2f4810
 +
 +void TabStrip::Draw(BRect)
 +{
-+    auto base = ui_color(B_PANEL_BACKGROUND_COLOR);
++    auto readable = [](rgb_color bg) -> rgb_color {
++        // Rec. 601 luma picks black or white text so a tinted strip stays legible.
++        auto luma = 0.299f * bg.red + 0.587f * bg.green + 0.114f * bg.blue;
++        return luma > 140 ? rgb_color { 0, 0, 0, 255 } : rgb_color { 255, 255, 255, 255 };
++    };
++    auto base = m_has_theme_color ? m_theme_color : ui_color(B_PANEL_BACKGROUND_COLOR);
 +    SetHighColor(base);
 +    FillRect(Bounds());
 +
@@ -5799,7 +6088,8 @@ index 0000000000..a98c2f4810
 +        TruncateString(&label, B_TRUNCATE_END, label_width);
 +        font_height metrics;
 +        GetFontHeight(&metrics);
-+        SetHighColor(selected ? ui_color(B_DOCUMENT_TEXT_COLOR) : ui_color(B_PANEL_TEXT_COLOR));
++        auto unselected_text = m_has_theme_color ? readable(tint_color(base, B_DARKEN_1_TINT)) : ui_color(B_PANEL_TEXT_COLOR);
++        SetHighColor(selected ? ui_color(B_DOCUMENT_TEXT_COLOR) : unselected_text);
 +        SetLowColor(selected ? ui_color(B_DOCUMENT_BACKGROUND_COLOR) : tint_color(base, B_DARKEN_1_TINT));
 +        DrawString(label.String(), BPoint(text_left, floorf((frame.Height() + metrics.ascent - metrics.descent) / 2)));
 +
@@ -5857,10 +6147,10 @@ index 0000000000..a98c2f4810
 +}
 diff --git a/UI/Haiku/TabStrip.h b/UI/Haiku/TabStrip.h
 new file mode 100644
-index 0000000000..352f4a0440
+index 0000000000..99b154b8bb
 --- /dev/null
 +++ b/UI/Haiku/TabStrip.h
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,80 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -5899,6 +6189,7 @@ index 0000000000..352f4a0440
 +    void set_favicon(u64 tab_id, BBitmap* favicon);
 +    void set_loading(u64 tab_id, bool loading);
 +    void set_audio(u64 tab_id, bool playing, bool muted);
++    void set_theme_color(Optional<rgb_color> const&); // page theme-color tint, {} clears to the system colour
 +
 +    virtual void AttachedToWindow() override;
 +    virtual void MessageReceived(BMessage* message) override;
@@ -5935,15 +6226,17 @@ index 0000000000..352f4a0440
 +    Optional<u64> m_selected;
 +    BMessageRunner* m_throbber { nullptr };
 +    int32 m_throb_phase { 0 };
++    bool m_has_theme_color { false };
++    rgb_color m_theme_color { 0, 0, 0, 255 };
 +};
 +
 +}
 diff --git a/UI/Haiku/WebViewBridge.cpp b/UI/Haiku/WebViewBridge.cpp
 new file mode 100644
-index 0000000000..28b7526321
+index 0000000000..56e86462ee
 --- /dev/null
 +++ b/UI/Haiku/WebViewBridge.cpp
-@@ -0,0 +1,331 @@
+@@ -0,0 +1,364 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -5957,6 +6250,7 @@ index 0000000000..28b7526321
 +#include <LibGfx/SharedImageBuffer.h>
 +#include <LibGfx/SystemTheme.h>
 +#include <LibWebCommon/WebView/Utilities.h>
++#include <LibURL/URL.h>
 +#include <LibWebView/WebContentPage.h>
 +#include <UI/Haiku/Application.h>
 +#include <UI/Haiku/Messages.h>
@@ -6031,6 +6325,38 @@ index 0000000000..28b7526321
 +    };
 +    on_cursor_change = [this](Gfx::Cursor const& cursor) { update_cursor(cursor); };
 +    on_finish_handling_key_event = [this](Web::KeyEvent const& event) { finish_handling_key_event(event); };
++
++    // Link-hover URL preview (bottom-left bubble) and tooltips. The ByteString payload is built here on the
++    // Core thread; the window thread only renders it. Sent to this view's PageView through the surface messenger.
++    on_link_hover = [this](URL::URL const& url) {
++        BMessage message(kMsgLinkHover);
++        message.AddString("url", url.to_byte_string().characters());
++        auto messenger = m_surface->messenger();
++        if (messenger.IsValid())
++            messenger.SendMessage(&message);
++    };
++    on_link_unhover = [this] {
++        auto messenger = m_surface->messenger();
++        if (messenger.IsValid())
++            messenger.SendMessage(kMsgLinkUnhover);
++    };
++    // Native tooltips for title= attributes (enter/leave) and engine overrides (e.g. form validation).
++    auto show_tooltip = [this](ByteString const& text) {
++        BMessage message(kMsgTooltipShow);
++        message.AddString("text", text.characters());
++        auto messenger = m_surface->messenger();
++        if (messenger.IsValid())
++            messenger.SendMessage(&message);
++    };
++    auto hide_tooltip = [this] {
++        auto messenger = m_surface->messenger();
++        if (messenger.IsValid())
++            messenger.SendMessage(kMsgTooltipHide);
++    };
++    on_enter_tooltip_area = [show_tooltip](ByteString const& text) { show_tooltip(text); };
++    on_request_tooltip_override = [show_tooltip](Gfx::IntPoint, ByteString const& text) { show_tooltip(text); };
++    on_leave_tooltip_area = [hide_tooltip] { hide_tooltip(); };
++    on_stop_tooltip_override = [hide_tooltip] { hide_tooltip(); };
 +}
 +
 +WebViewBridge::~WebViewBridge()
