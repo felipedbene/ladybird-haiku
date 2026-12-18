@@ -40,7 +40,7 @@ CORE_PATCH="$RECIPE/patches/ladybird-haiku.patch"
 #                                                 (replaces the removed Cranelift)
 #   ladybird-audio-haiku.patch      wg:media     (#46) LibAudio/AudioServer backend
 #   ladybird-haiku-ui.patch         wg:chrome    (#48) UI/Haiku on new LibWebView
-OPTIONAL_PATCHES="ladybird-services-haiku.patch ladybird-wasm-haiku.patch ladybird-audio-haiku.patch ladybird-net-haiku.patch ladybird-haiku-ui.patch ladybird-622.patch ladybird-haiku-ui-permissions.patch ladybird-haiku-ui-notifications.patch ladybird-haiku-ui-session.patch ladybird-haiku-ui-pip.patch ladybird-haiku-ui-passkeys.patch ladybird-haiku-ui-extensions.patch"
+OPTIONAL_PATCHES="ladybird-services-haiku.patch ladybird-wasm-haiku.patch ladybird-audio-haiku.patch ladybird-net-haiku.patch ladybird-webrtc-haiku.patch ladybird-haiku-ui.patch ladybird-622.patch ladybird-haiku-ui-permissions.patch ladybird-haiku-ui-notifications.patch ladybird-haiku-ui-session.patch ladybird-haiku-ui-pip.patch ladybird-haiku-ui-passkeys.patch ladybird-haiku-ui-extensions.patch"
 
 # A build tree and cargo home unique to this driver. cargo's target-dir locking
 # is a silent no-op on Haiku (DeBeOS #638: std's File::lock answers
