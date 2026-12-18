@@ -8,7 +8,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 # The header is a new file in the patch: every line of its hunk is an addition.
 awk '/^\+\+\+ b\/UI\/Haiku\/DamageRefinement.h/{f=1;next} /^diff --git/{f=0} f && /^\+/{print substr($0,2)}' \
-    "$HERE/../ladybird-622.patch" > "$T/DamageRefinement.h"
+    "$HERE/../recipe/patches/ladybird-622.patch" > "$T/DamageRefinement.h"
 CXX=${CXX:-clang++}
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
 $CXX -std=c++20 -O1 -g $SAN -Wall -Wextra -I"$T" -o "$T/t" "$HERE/test_damage.cpp" 2>/dev/null \
