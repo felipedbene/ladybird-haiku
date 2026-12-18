@@ -357,3 +357,27 @@ index 0901ab35fe5..23648bca9c9 100644
  
      pub fn error_string(status: i32) -> String {
          // SAFETY: The system returns a string that lives as long as the process for any status.
+diff --git a/Libraries/LibWebView/Process.cpp b/Libraries/LibWebView/Process.cpp
+index dcd5cf10e6f..ced4f327b7f 100644
+--- a/Libraries/LibWebView/Process.cpp
++++ b/Libraries/LibWebView/Process.cpp
+@@ -544,12 +544,18 @@ ErrorOr<Core::SocketHandle> Process::create_ipc_socket(ByteString const& socket_
+     TRY(Core::System::fcntl(socket.fd(), F_SETFD, FD_CLOEXEC));
+ #    endif
+ 
+-#    if !defined(AK_OS_BSD_GENERIC) && !defined(AK_OS_GNU_HURD)
++#    if !defined(AK_OS_BSD_GENERIC) && !defined(AK_OS_GNU_HURD) && !defined(AK_OS_HAIKU)
+     TRY(Core::System::fchmod(socket.fd(), 0600));
+ #    endif
+ #endif
+ 
+     TRY(Core::System::bind(socket.native(), reinterpret_cast<sockaddr*>(&*socket_address_un), sizeof(*socket_address_un)));
++#if defined(AK_OS_HAIKU)
++    // DeBeOS/Haiku refuses fchmod() on a socket fd (EINVAL), so the 0600
++    // mode is set on the bound socket path here, after bind() creates it and
++    // before listen() exposes it.
++    TRY(Core::System::chmod(socket_path, 0600));
++#endif
+     TRY(Core::System::listen(socket.native(), 16));
+ 
+     return socket;
