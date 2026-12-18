@@ -274,6 +274,26 @@ phase_pc() {
 	mkdir -p "$PREFIX/lib/pkgconfig"
 	cp "$RECIPE"/pkgconfig/*.pc "$PREFIX/lib/pkgconfig/"
 	ln -sf libpng16.pc "$PREFIX/lib/pkgconfig/libpng.pc"
+
+	# Media at 2026.51.1 is the ffmpeg9_devel + libyuv_devel POOL packages
+	# (wg:media, #46): ffmpeg 9.1, SONAME libavcodec.so.63 / libswresample.so.7,
+	# linking the repo opus/libvpx1.16/dav1d. ffmpeg9_devel ships its own
+	# libav*-ladybird.pc / libswresample-ladybird.pc in /boot/system. This
+	# recipe's from-source ffmpeg7 shims (Version 61/.so.5, staged into $PREFIX
+	# by provision-deps.sh and copied just above) sit on $PKG_CONFIG_PATH ahead
+	# of /boot/system, so without this they shadow ffmpeg9 and the browser links
+	# ffmpeg7 -- a silent downgrade the derive-requires step then records as a
+	# `ffmpeg7` require. When the ffmpeg9 pool package is installed, drop the
+	# stale lbdeps ffmpeg shims so pkg-config resolves ffmpeg9. If it is absent
+	# (headless core bring-up, or a from-source `ffmpeg` phase), the lbdeps
+	# shims stay and the old behaviour is unchanged.
+	if [ -e /boot/system/develop/lib/pkgconfig/libavcodec-ladybird.pc ]; then
+		rm -f "$PREFIX"/lib/pkgconfig/libavcodec-ladybird.pc \
+		      "$PREFIX"/lib/pkgconfig/libavutil-ladybird.pc \
+		      "$PREFIX"/lib/pkgconfig/libavformat-ladybird.pc \
+		      "$PREFIX"/lib/pkgconfig/libswresample-ladybird.pc
+	fi
+
 	pkg-config --exists libavcodec-ladybird \
 		|| { echo "libavcodec-ladybird.pc not visible" >&2; return 1; }
 
