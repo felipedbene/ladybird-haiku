@@ -1,0 +1,462 @@
+Haiku chrome: permission prompts and site settings (issue #53)
+
+Moves the Haiku chrome onto the upstream PermissionManager added in 2026.51.1.
+Applies after ladybird-haiku-ui.patch and ladybird-622.patch (OPTIONAL_PATCHES
+slot "permissions").
+
+- Wires WebViewBridge::on_request_permission / on_cancel_permission_prompt in
+  Tab::install_view_callbacks. The engine routes a site's camera / geolocation /
+  microphone / notification permission request through request_permission_prompt
+  (WebContentClient, direct channel -- the Hub is not required on Haiku); the Tab
+  serialises it to the window, which raises a BAlert, and the chosen PromptOutcome
+  is settled back on the Core thread. PermissionManager persists Allow/Block to
+  <profile>/config/Permissions.json (LibWebView/Application.cpp), so grants and
+  blocks survive a restart with no extra storage code in the chrome.
+- Replaces the static "Location access: ask on request" line in the security
+  button's site-info panel with a live site-settings panel: one Ask/Allow/Block
+  submenu per permission (reading the view's site_permission_rows), plus
+  "Reset permissions for this site". Changes are written through
+  set_site_permission / reset_site_permissions on the Core thread.
+- New UI/Haiku/PermissionUI.h holds the pure label/verb/one-time-grant helpers
+  shared by the Core (request) and window (BAlert) sides.
+
+Refs #53.
+
+diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
+index e4b2994..36d61b6 100644
+--- a/UI/Haiku/BrowserWindow.cpp
++++ b/UI/Haiku/BrowserWindow.cpp
+@@ -22,6 +22,7 @@
+ #include <UI/Haiku/LoadProgressView.h>
+ #include <UI/Haiku/Messages.h>
+ #include <UI/Haiku/PageView.h>
++#include <UI/Haiku/PermissionUI.h>
+ #include <UI/Haiku/PrintSupport.h>
+ #include <UI/Haiku/SecurityButton.h>
+ #include <UI/Haiku/SuggestionWindow.h>
+@@ -679,10 +680,58 @@ void BrowserWindow::update_security_indicator()
+     m_security_button->set_scheme(security_scheme_for_url(url));
+ }
+ 
+-void BrowserWindow::open_site_info()
++// A site's permission request (issue #53). The engine routed it to the current tab's view, which serialised it here;
++// show a blocking BAlert and relay the chosen PromptOutcome back to the Core thread, which settles the engine's
++// request and lets PermissionManager persist an Allow/Block decision. Modelled on the external-URL confirm above.
++void BrowserWindow::show_permission_prompt(BMessage* message)
++{
++    auto tab_id = message->GetUInt64("tab", 0);
++    auto request_id = message->GetUInt64("req", 0);
++    BString requester = message->GetString("requester", "This page");
++    auto name = static_cast<Web::Permissions::PermissionName>(message->GetInt32("name", 0));
++    bool notice = message->GetBool("notice", false);
++    bool one_time = message->GetBool("one_time", true);
++
++    auto outcome = Web::Permissions::PromptOutcome::Dismissed;
++
++    if (notice) {
++        // The system keeps the feature from the browser; the notice decides nothing, so it only informs.
++        BString body("Your system won't let Ladybird ");
++        body << permission_feature_phrase(name) << ".";
++        auto* alert = new BAlert("Permission", body.String(), "OK", nullptr, nullptr, B_WIDTH_AS_USUAL, B_INFO_ALERT);
++        alert->Go();
++        outcome = Web::Permissions::PromptOutcome::Dismissed;
++    } else {
++        BString body(requester);
++        body << " wants to " << permission_feature_phrase(name) << ".";
++        if (one_time) {
++            // Button order left->right: 0 Never allow, 1 Allow this time, 2 Allow while visiting the site.
++            auto* alert = new BAlert("Permission request", body.String(), "Never allow", "Allow this time", "Allow while visiting", B_WIDTH_AS_USUAL, B_IDEA_ALERT);
++            alert->SetShortcut(0, B_ESCAPE);
++            auto which = alert->Go();
++            outcome = which == 0 ? Web::Permissions::PromptOutcome::Block
++                : which == 1   ? Web::Permissions::PromptOutcome::AllowOnce
++                               : Web::Permissions::PromptOutcome::AllowAlways;
++        } else {
++            auto* alert = new BAlert("Permission request", body.String(), "Never allow", "Allow", nullptr, B_WIDTH_AS_USUAL, B_IDEA_ALERT);
++            alert->SetShortcut(0, B_ESCAPE);
++            auto which = alert->Go();
++            outcome = which == 0 ? Web::Permissions::PromptOutcome::Block : Web::Permissions::PromptOutcome::AllowAlways;
++        }
++    }
++
++    post_to_tab(tab_id, [request_id, outcome](Tab& tab) { tab.permission_prompt_closed(request_id, static_cast<u8>(outcome)); });
++}
++
++// The site-info/settings panel off the security button (issue #53). The window supplies the address and connection
++// from its own per-tab cache; the current tab supplied the persisted permission decisions in the message. Each
++// permission is a submenu of Ask / Allow / Block with the current choice marked; a selection, or the reset item, is
++// relayed to the Core thread which writes it through the view's PermissionManager.
++void BrowserWindow::show_site_settings(BMessage* message)
+ {
+     if (m_security_button == nullptr)
+         return;
++
+     ByteString url;
+     if (m_current_tab_id.has_value()) {
+         if (auto it = m_tabs.find(*m_current_tab_id); it != m_tabs.end())
+@@ -721,12 +770,56 @@ void BrowserWindow::open_site_info()
+     address << (url.is_empty() ? "(none)" : url.characters());
+     add_info(address);
+     add_info(connection);
+-    // LibWebView does not surface the server certificate to the chrome at this revision, so no certificate detail
+-    // is shown. Permission state is reported generically.
+-    add_info("Location access: ask on request");
++
++    bool has_site = message->GetBool("has_site", false);
++    menu->AddSeparatorItem();
++    if (!has_site) {
++        add_info("Permissions: not available for this page");
++    } else {
++        add_info("Permissions");
++        int32 name;
++        for (int32 i = 0; message->FindInt32("pname", i, &name) == B_OK; ++i) {
++            int32 decision = -1;
++            message->FindInt32("pdecision", i, &decision);
++            auto permission = static_cast<Web::Permissions::PermissionName>(name);
++
++            auto* submenu = new BMenu(permission_feature_label(permission));
++            submenu->SetRadioMode(true);
++            // decision code: -1 Ask, 0 Allow, 1 AllowOnce, 2 Block. The menu offers the persistent choices; a live
++            // one-time grant (1) shows as Allow.
++            auto add_choice = [&](char const* label, int32 choice, bool marked) {
++                auto* msg = new BMessage(kMsgShowSiteSettings);
++                msg->AddInt32("name", name);
++                msg->AddInt32("decision", choice);
++                auto* item = new BMenuItem(label, msg);
++                item->SetMarked(marked);
++                submenu->AddItem(item);
++            };
++            add_choice("Ask (default)", -1, decision < 0);
++            add_choice("Allow", 0, decision == 0 || decision == 1);
++            add_choice("Block", 2, decision == 2);
++            menu->AddItem(submenu);
++        }
++        menu->AddSeparatorItem();
++        auto* reset_msg = new BMessage(kMsgShowSiteSettings);
++        reset_msg->AddBool("reset", true);
++        menu->AddItem(new BMenuItem("Reset permissions for this site", reset_msg));
++    }
+ 
+     BPoint where = m_security_button->ConvertToScreen(BPoint(0, m_security_button->Bounds().Height() + 2));
+-    menu->Go(where, true, false, false);
++    BMenuItem* chosen = menu->Go(where, false, false, false);
++    if (chosen != nullptr && chosen->Message() != nullptr) {
++        auto* chosen_message = chosen->Message();
++        if (chosen_message->GetBool("reset", false)) {
++            post_to_current_tab([](Tab& tab) { tab.reset_site_permissions(); });
++        } else {
++            int32 name_code = -1;
++            int32 decision_code = -1;
++            if (chosen_message->FindInt32("name", &name_code) == B_OK && chosen_message->FindInt32("decision", &decision_code) == B_OK) {
++                post_to_current_tab([name_code, decision_code](Tab& tab) { tab.set_site_permission_decision(name_code, decision_code); });
++            }
++        }
++    }
+     delete menu;
+ }
+ 
+@@ -1407,6 +1500,14 @@ void BrowserWindow::MessageReceived(BMessage* message)
+         return;
+     }
+ 
++    // ---- Permission prompts and site settings (issue #53) ----
++    case kMsgShowPermissionPrompt:
++        show_permission_prompt(message);
++        return;
++    case kMsgShowSiteSettings:
++        show_site_settings(message);
++        return;
++
+     // ---- Omnibox suggestions (Core -> window) ----
+     case kMsgOmniSuggestions:
+         show_suggestions(*message);
+@@ -1550,7 +1651,9 @@ void BrowserWindow::MessageReceived(BMessage* message)
+             focus_and_restore_location();
+         return;
+     case kMsgCmdSiteInfo:
+-        open_site_info();
++        // The site-info/settings panel needs the site's persisted permission decisions, which live on the view
++        // (Core thread). Ask the current tab to gather them and send them back as kMsgShowSiteSettings.
++        post_to_current_tab([](Tab& tab) { tab.request_site_settings(); });
+         return;
+     case kMsgNavigate: {
+         // A highlighted suggestion (arrow-selected row) wins over the raw typed text.
+diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
+index 97dbab5..2c2f816 100644
+--- a/UI/Haiku/BrowserWindow.h
++++ b/UI/Haiku/BrowserWindow.h
+@@ -90,7 +90,10 @@ private:
+     void apply_current_tab_state();
+     void set_location_text(ByteString const&);
+     void update_security_indicator();
+-    void open_site_info();
++    // Permission prompts and the site-info/settings panel (issue #53). Both run on the window thread from a Core
++    // message: show_permission_prompt raises the allow/block BAlert, show_site_settings the security-button panel.
++    void show_permission_prompt(BMessage* message);
++    void show_site_settings(BMessage* message);
+     void focus_and_restore_location();
+     void location_text_edited();
+     void show_suggestions(BMessage const&);
+diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
+index 34bac63..deca1a4 100644
+--- a/UI/Haiku/Messages.h
++++ b/UI/Haiku/Messages.h
+@@ -142,6 +142,14 @@ enum : uint32 {
+ 
+     // Tab management (issue #7 P2), private to the tabmgmt track (namespace byte 'a').
+     kMsgShowTabMenu = four_cc('l', 'b', 'a', 'M'), // TabStrip -> window: { tab, x, y } screen coords
++
++    // Permission prompts and site settings (issue #53), namespace byte 'y'. The engine routes a site's permission
++    // request to the view's on_request_permission (ViewImplementation.cpp), which the owning Tab serialises to the
++    // window here; the window shows a BAlert and the answer travels back as a PromptOutcome. The site-settings panel
++    // off the security button reads/writes the persisted decisions through the view's PermissionManager.
++    kMsgShowPermissionPrompt = four_cc('l', 'b', 'y', 'p'),   // Core -> window: "tab" u64, "req" u64, "requester" string, "name" int32 (PermissionName), "notice" bool, "one_time" bool
++    kMsgPermissionPromptClosed = four_cc('l', 'b', 'y', 'c'), // window -> Core (post_to_tab): "tab" u64, "req" u64, "outcome" int32 (PromptOutcome)
++    kMsgShowSiteSettings = four_cc('l', 'b', 'y', 's'),       // Core -> window: "tab" u64, "has_site" bool, "host" string, repeated "pname" int32, "pdecision" int32 (-1 ask / 0 allow / 1 allow-once / 2 block), "prequested" bool
+ };
+ 
+ }
+diff --git a/UI/Haiku/PermissionUI.h b/UI/Haiku/PermissionUI.h
+new file mode 100644
+index 0000000..b4e44a6
+--- /dev/null
++++ b/UI/Haiku/PermissionUI.h
+@@ -0,0 +1,56 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <LibWebCommon/Permissions/Permissions.h>
++
++// Pure helpers shared by the permission prompt (Core thread builds the request, BrowserWindow shows the BAlert) and
++// the site-settings panel. No Haiku or LibWebView view types, so both threads may call them. The wording mirrors
++// UI/Qt/PermissionPromptPopover.cpp (feature_text / offers_one_time_grant) and UI/Qt/SiteSettingsPopover.
++
++namespace Ladybird {
++
++// A short verb phrase for what the site asked to do.
++inline char const* permission_feature_phrase(Web::Permissions::PermissionName name)
++{
++    switch (name) {
++    case Web::Permissions::PermissionName::Camera:
++        return "use your camera";
++    case Web::Permissions::PermissionName::Geolocation:
++        return "know your location";
++    case Web::Permissions::PermissionName::Microphone:
++        return "use your microphone";
++    case Web::Permissions::PermissionName::Notifications:
++        return "send you notifications";
++    }
++    return "use a device feature";
++}
++
++// The label the site-settings panel shows for one permission row.
++inline char const* permission_feature_label(Web::Permissions::PermissionName name)
++{
++    switch (name) {
++    case Web::Permissions::PermissionName::Camera:
++        return "Camera";
++    case Web::Permissions::PermissionName::Geolocation:
++        return "Location";
++    case Web::Permissions::PermissionName::Microphone:
++        return "Microphone";
++    case Web::Permissions::PermissionName::Notifications:
++        return "Notifications";
++    }
++    return "Permission";
++}
++
++// A notification grant has no "while visiting the site" form -- one that lapsed once the site had no visible tab for a
++// while would end right when a notification is wanted -- so that prompt offers only a lasting Allow and Never allow.
++inline bool permission_offers_one_time_grant(Web::Permissions::PermissionName name)
++{
++    return name != Web::Permissions::PermissionName::Notifications;
++}
++
++}
+diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
+index 798956e..49d1e9c 100644
+--- a/UI/Haiku/Tab.cpp
++++ b/UI/Haiku/Tab.cpp
+@@ -31,6 +31,7 @@
+ #include <UI/Haiku/FindBar.h>
+ #include <UI/Haiku/DevToolsMessages.h>
+ #include <UI/Haiku/Messages.h>
++#include <UI/Haiku/PermissionUI.h>
+ #include <UI/Haiku/Tab.h>
+ #include <UI/Haiku/WindowModel.h>
+ 
+@@ -110,6 +111,20 @@ static void copy_text_to_system_clipboard(ByteString const& text)
+     be_clipboard->Unlock();
+ }
+ 
++// The site a permission prompt names: its host (with a non-default port), or a generic stand-in for a file or an
++// opaque origin. Mirrors UI/Qt/PermissionPromptPopover.cpp requester_text.
++static ByteString permission_requester_text(WebView::PermissionPromptRequest const& request)
++{
++    if (request.is_file)
++        return "This file";
++    if (request.top_level_origin.is_opaque())
++        return "This page";
++    auto host = request.top_level_origin.host().serialize().to_byte_string();
++    if (auto port = request.top_level_origin.port(); port.has_value())
++        return ByteString::formatted("{}:{}", host, *port);
++    return host;
++}
++
+ Tab::Tab(WindowModel& model, u64 id, Gfx::IntSize initial_viewport, Optional<WebView::CanonicalTraversable&> traversable)
+     : m_model(model)
+     , m_id(id)
+@@ -346,6 +361,39 @@ void Tab::install_view_callbacks()
+         message.AddString("initiator", initiator.characters());
+         send(message);
+     };
++
++    // Permission prompts (issue #53). The engine asks the chrome whether a site may use a powerful feature (camera,
++    // location, microphone, notifications) through request_permission_prompt -> on_request_permission; the answer is
++    // a PromptOutcome the engine records in the session's PermissionManager, which persists the Allow/Block decisions
++    // to <config>/Permissions.json (LibWebView/Application.cpp). The prompt itself is a window-thread BAlert, so it
++    // travels as a BMessage; the parked on_outcome callback is settled when the window replies. Mirrors the role of
++    // UI/Qt/PagePrompts.cpp + PermissionPromptPopover.
++    m_view->on_request_permission = [this](WebView::PermissionPromptRequest const& request, WebView::PermissionPromptCallback on_outcome) {
++        auto id = m_next_permission_prompt_id++;
++        auto requester = permission_requester_text(request);
++        m_pending_permission_prompts.set(id, PendingPermissionPrompt { request, move(on_outcome) });
++        BMessage message(kMsgShowPermissionPrompt);
++        message.AddUInt64("req", id);
++        message.AddString("requester", requester.characters());
++        message.AddInt32("name", static_cast<int32>(request.name));
++        message.AddBool("notice", request.kind == WebView::PermissionPromptKind::SystemDeniedNotice);
++        message.AddBool("one_time", permission_offers_one_time_grant(request.name));
++        send(message);
++    };
++
++    // The page withdrew a request whose prompt is still up (it navigated away, or settled the permission elsewhere).
++    // Drop the pending entry so its late BAlert reply is ignored; the engine no longer waits, so nothing is settled.
++    m_view->on_cancel_permission_prompt = [this](WebView::PermissionPromptRequest const& request) {
++        Optional<u64> matched;
++        for (auto& entry : m_pending_permission_prompts) {
++            if (entry.value.request.is_same_request_as(request)) {
++                matched = entry.key;
++                break;
++            }
++        }
++        if (matched.has_value())
++            m_pending_permission_prompts.remove(*matched);
++    };
+ }
+ 
+ // Build a native context menu from one WebView::ContextMenuRequest and hand it to the window (issue #12). The engine
+@@ -1167,4 +1215,68 @@ void Tab::resolve_pending_external_url_requests()
+     m_pending_external_url_requests.clear();
+ }
+ 
++// The window's permission BAlert was answered (issue #53). Settle the engine's request with the chosen PromptOutcome.
++// A stale id -- the page cancelled the request while the BAlert was up -- has no pending entry, so it is ignored.
++void Tab::permission_prompt_closed(u64 request_id, u8 outcome)
++{
++    VERIFY(Application::is_core_thread());
++    auto pending = m_pending_permission_prompts.take(request_id);
++    if (!pending.has_value())
++        return;
++    pending->on_outcome(static_cast<Web::Permissions::PromptOutcome>(outcome));
++}
++
++// The security button was clicked: send the window the current site's host and the persisted decision of each
++// permission so it can show the site-settings panel. The decisions come from the session's PermissionManager via the
++// view (site_permission_rows); an opaque origin (about:blank, a data: page) has no site worth settings for.
++void Tab::request_site_settings()
++{
++    VERIFY(Application::is_core_thread());
++    auto origin = m_view->permission_origin();
++    bool has_site = !origin.is_opaque();
++
++    BMessage message(kMsgShowSiteSettings);
++    message.AddBool("has_site", has_site);
++    if (has_site)
++        message.AddString("host", origin.host().serialize().to_byte_string().characters());
++
++    for (auto const& row : m_view->site_permission_rows()) {
++        message.AddInt32("pname", static_cast<int32>(row.name));
++        int32 decision = -1;
++        if (row.decision.has_value())
++            decision = static_cast<int32>(*row.decision);
++        message.AddInt32("pdecision", decision);
++        message.AddBool("prequested", row.requested_by_page);
++    }
++    send(message);
++}
++
++// A site-settings menu item was chosen: persist one permission's decision for the current site. decision < 0 returns
++// the permission to asking; 0/1/2 are Allow/AllowOnce/Block. PermissionManager persists the change immediately.
++void Tab::set_site_permission_decision(i32 name, i32 decision)
++{
++    VERIFY(Application::is_core_thread());
++    auto origin = m_view->permission_origin();
++    if (origin.is_opaque())
++        return;
++    if (name < static_cast<i32>(Web::Permissions::PermissionName::Camera) || name > static_cast<i32>(Web::Permissions::PermissionName::Notifications))
++        return;
++    auto permission = static_cast<Web::Permissions::PermissionName>(name);
++    Optional<WebView::PermissionDecision> value;
++    if (decision >= 0)
++        value = static_cast<WebView::PermissionDecision>(decision);
++    m_view->set_site_permission(origin, permission, value);
++}
++
++// "Reset permissions for this site": clear every stored decision for the current site, returning each permission to
++// asking on the next request.
++void Tab::reset_site_permissions()
++{
++    VERIFY(Application::is_core_thread());
++    auto origin = m_view->permission_origin();
++    if (origin.is_opaque())
++        return;
++    m_view->reset_site_permissions(origin);
++}
++
+ }
+diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
+index cff3c0b..28fd7d6 100644
+--- a/UI/Haiku/Tab.h
++++ b/UI/Haiku/Tab.h
+@@ -104,6 +104,18 @@ public:
+     // Reply from the window's external-URL confirm dialog; invokes the engine's parked completion callback.
+     void external_url_confirmation_closed(u64 request_id, bool accepted);
+ 
++    // Permission prompts and site settings (issue #53).
++    // Reply from the window's permission-prompt BAlert (post_to_tab); settles the engine's request with the chosen
++    // PromptOutcome. A stale id (the request was cancelled by the page meanwhile) is ignored.
++    void permission_prompt_closed(u64 request_id, u8 outcome);
++    // The security button was clicked: gather the current site's persisted permission decisions from the view's
++    // PermissionManager and send them to the window as kMsgShowSiteSettings for the site-settings panel.
++    void request_site_settings();
++    // Site-settings panel changes (post_to_tab). set_site_permission_decision sets one permission's persisted
++    // decision for the current site (decision < 0 returns it to asking); reset_site_permissions clears them all.
++    void set_site_permission_decision(i32 name, i32 decision);
++    void reset_site_permissions();
++
+ private:
+     enum class DialogType : u8 {
+         None,
+@@ -171,6 +183,16 @@ private:
+ 
+     HashMap<u64, Function<void(bool)>> m_pending_external_url_requests;
+     u64 m_next_external_url_id { 1 };
++
++    // Permission prompts in flight: the engine's request and its on_outcome callback, keyed by the id carried to the
++    // window and back. on_cancel_permission_prompt drops the matching entry without answering (the engine has already
++    // withdrawn), so a late BAlert reply for it is ignored.
++    struct PendingPermissionPrompt {
++        WebView::PermissionPromptRequest request;
++        WebView::PermissionPromptCallback on_outcome;
++    };
++    HashMap<u64, PendingPermissionPrompt> m_pending_permission_prompts;
++    u64 m_next_permission_prompt_id { 1 };
+ };
+ 
+ }
