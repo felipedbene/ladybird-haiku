@@ -82,8 +82,18 @@ mklic() { # mklic <pkgroot> <license-name>...
 }
 
 # realname <libbase>: the real (non-symlink) object for a SONAME stem, e.g.
-# realname libavcodec -> libavcodec.so.62.3.100
+# realname libavcodec -> libavcodec.so.63.24.100. Follow the unversioned
+# $stem.so devel symlink first: it points at exactly the object the linker
+# resolves, so when an older ABI is also present in $D (e.g. a leftover ffmpeg7
+# libavcodec.so.61 beside the ffmpeg9 libavcodec.so.63) we package the current
+# one, not whichever the glob happens to list first.
 realname() {
+    link="$D/lib/$1.so"
+    if [ -L "$link" ]; then
+        t=$(readlink "$link")
+        case "$t" in /*) echo "$t" ;; *) echo "$D/lib/$t" ;; esac
+        return
+    fi
     for f in "$D"/lib/$1.so.*; do
         [ -f "$f" ] && [ ! -L "$f" ] && { echo "$f"; return; }
     done
