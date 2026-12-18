@@ -1,0 +1,6 @@
+Unable to monitor system time zone: Not supported (errno=-2147454920)
+RendererSandbox: no sandbox is implemented on Haiku; the renderer runs unconfined (ladybird-haiku#45)
+RendererSandbox: no sandbox is implemented on Haiku; the renderer runs unconfined (ladybird-haiku#45)
+RendererSandbox: no sandbox is implemented on Haiku; the renderer runs unconfined (ladybird-haiku#45)
+Taking screenshot after 12 seconds
+Saved screenshot to: /boot/home/lb-shot.png

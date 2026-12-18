@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>webrtc-loopback</title>
+<style>body{font:28px monospace;padding:20px;white-space:pre-wrap}#s{font-size:40px;font-weight:bold}</style>
+</head>
+<body>
+<div id="s">INIT</div>
+<div id="log"></div>
+<script>
+const S = document.getElementById('s');
+const L = document.getElementById('log');
+function log(m){ L.textContent += m + "\n"; }
+function set(m){ S.textContent = m; }
+
+async function main(){
+  try {
+    const pc1 = new RTCPeerConnection();
+    const pc2 = new RTCPeerConnection();
+
+    pc1.onicecandidate = e => { if (e.candidate) pc2.addIceCandidate(e.candidate).catch(err=>log("pc2 addIce err "+err)); };
+    pc2.onicecandidate = e => { if (e.candidate) pc1.addIceCandidate(e.candidate).catch(err=>log("pc1 addIce err "+err)); };
+    pc1.oniceconnectionstatechange = ()=>log("pc1 ice="+pc1.iceConnectionState);
+    pc2.oniceconnectionstatechange = ()=>log("pc2 ice="+pc2.iceConnectionState);
+
+    // pc2 receives the data channel and echoes.
+    pc2.ondatachannel = e => {
+      const ch = e.channel;
+      ch.onmessage = ev => ch.send("echo:" + ev.data);
+    };
+
+    const dc = pc1.createDataChannel("chat");
+    dc.onopen = () => { log("pc1 dc OPEN"); dc.send("hello-haiku"); };
+    dc.onmessage = ev => {
+      log("pc1 recv: " + ev.data);
+      if (ev.data === "echo:hello-haiku") set("WEBRTC-LOOPBACK-OK");
+      else set("WEBRTC-LOOPBACK-BADMSG");
+    };
+
+    const offer = await pc1.createOffer();
+    await pc1.setLocalDescription(offer);
+    await pc2.setRemoteDescription(offer);
+    const answer = await pc2.createAnswer();
+    await pc2.setLocalDescription(answer);
+    await pc1.setRemoteDescription(answer);
+    set("NEGOTIATING");
+  } catch (err) {
+    set("WEBRTC-ERROR");
+    log("exception: " + err + " " + (err && err.stack));
+  }
+}
+main();
+</script>
+</body>
+</html>
