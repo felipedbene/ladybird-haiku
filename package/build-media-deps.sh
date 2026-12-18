@@ -193,9 +193,98 @@ requires {
 EOF
 package create -C "$R" "libyuv-${LIBYUV_VER}-1-arm64.hpkg" >/dev/null
 
+################################################################ ffmpeg9_devel
+# Headers, pkg-config files and the unversioned link-time symlinks for the
+# avcodec/avutil/swresample v9 ABI. Net-new alongside ffmpeg9: the repo ships
+# no ffmpeg devel, so nothing provides devel:libavcodec. Ladybird's
+# LibMediaCodecs / VideoDecoderServer compile against these headers; without a
+# v9 devel package a build host links the decode glue against stale v7 headers
+# (avcodec 61) while the v9 runtime (avcodec 63) loads underneath -- exactly the
+# version skew this package removes. The .pc prefix is rewritten to the system
+# develop tree so an installed devel package is self-consistent; the real .so
+# objects live in the ffmpeg9 runtime package under /boot/system/lib.
+R=$OUT/root-ffmpeg9_devel; rm -rf "$R"
+mkdir -p "$R/develop/headers" "$R/develop/lib/pkgconfig"
+for h in libavcodec libavutil libswresample; do
+    [ -d "$D/include/$h" ] && cp -r "$D/include/$h" "$R/develop/headers/$h"
+done
+for stem in libavcodec libavutil libswresample; do
+    real=$(basename "$(realname "$stem")")
+    [ -n "$real" ] && ln -sf "../../lib/$real" "$R/develop/lib/$stem.so"
+done
+for pc in libavcodec libavutil libswresample; do
+    [ -f "$D/lib/pkgconfig/$pc.pc" ] || continue
+    sed -e 's#^prefix=.*#prefix=/boot/system/develop#' \
+        -e 's#^exec_prefix=.*#exec_prefix=/boot/system#' \
+        -e 's#^libdir=.*#libdir=/boot/system/lib#' \
+        -e 's#^includedir=.*#includedir=/boot/system/develop/headers#' \
+        "$D/lib/pkgconfig/$pc.pc" > "$R/develop/lib/pkgconfig/$pc.pc"
+    # ladybird's FindFFmpeg uses the "-ladybird" module alias; ship it too.
+    cp "$R/develop/lib/pkgconfig/$pc.pc" "$R/develop/lib/pkgconfig/$pc-ladybird.pc"
+done
+mklic "$R" "GNU LGPL v2.1"
+cat > "$R/.PackageInfo" <<EOF
+name			ffmpeg9_devel
+version			${FFM_VER}-1
+architecture	arm64
+summary			"FFmpeg 9.x development files for Ladybird (avcodec + swresample)"
+description		"Headers, pkg-config files and link-time symlinks for the FFmpeg ${FFM_VER} avcodec/avutil/swresample v9 ABI (avcodec SONAME major ${AVCODEC_MAJ}). Net-new for DeBeOS arm64; Ladybird's LibMediaCodecs and VideoDecoderServer compile against these. Pairs with the ffmpeg9 runtime package."
+packager		"DeBeOS Haiku-Graviton"
+vendor			"DeBeOS"
+copyrights { "2000-present the FFmpeg developers" }
+licenses { "GNU LGPL v2.1" }
+provides {
+	ffmpeg9_devel = ${FFM_VER}-1
+	devel:libavcodec = ${AVCODEC_SO} compat >= ${AVCODEC_MAJ}
+	devel:libavutil = ${AVUTIL_SO} compat >= ${AVUTIL_MAJ}
+	devel:libswresample = ${SWRES_SO} compat >= ${SWRES_MAJ}
+}
+requires {
+	ffmpeg9 == ${FFM_VER}-1 base
+	opus_devel
+	libvpx1.16_devel
+	dav1d_devel
+	zlib_devel
+}
+EOF
+package create -C "$R" "ffmpeg9_devel-${FFM_VER}-1-arm64.hpkg" >/dev/null
+
+################################################################ libyuv_devel
+# libyuv's shared object is unversioned (libyuv.so IS the SONAME), so the
+# runtime package already ships the link-time name and the devel package is
+# headers only (libyuv has no upstream pkg-config file).
+R=$OUT/root-libyuv_devel; rm -rf "$R"
+mkdir -p "$R/develop/headers"
+if [ -d "$D/include/libyuv" ]; then
+    cp -r "$D/include/libyuv" "$R/develop/headers/libyuv"
+    [ -f "$D/include/libyuv.h" ] && cp "$D/include/libyuv.h" "$R/develop/headers/libyuv.h"
+else
+    cp "$D/include/libyuv.h" "$R/develop/headers/libyuv.h"
+fi
+mklic "$R" "BSD (3-clause)" "libyuv"
+cat > "$R/.PackageInfo" <<EOF
+name			libyuv_devel
+version			${LIBYUV_VER}-1
+architecture	arm64
+summary			"YUV scaling and conversion library (development files)"
+description		"Headers for libyuv, Google's cross-platform YUV scaling/conversion/rotation library. Net-new for DeBeOS arm64; Ladybird links libyuv to convert decoded video frames. The unversioned libyuv.so link name is provided by the libyuv runtime package."
+packager		"DeBeOS Haiku-Graviton"
+vendor			"DeBeOS"
+copyrights { "2011 The LibYuv Project Authors" }
+licenses { "BSD (3-clause)" }
+provides {
+	libyuv_devel = ${LIBYUV_VER}-1
+	devel:libyuv = ${LIBYUV_VER}
+}
+requires {
+	libyuv == ${LIBYUV_VER}-1 base
+}
+EOF
+package create -C "$R" "libyuv_devel-${LIBYUV_VER}-1-arm64.hpkg" >/dev/null
+
 echo "=== media dep packages built ==="
-ls -l "$OUT"/ffmpeg9-*.hpkg "$OUT"/libyuv-*.hpkg
-for p in "$OUT"/ffmpeg9-*.hpkg "$OUT"/libyuv-*.hpkg; do
+ls -l "$OUT"/ffmpeg9-*.hpkg "$OUT"/ffmpeg9_devel-*.hpkg "$OUT"/libyuv-*.hpkg "$OUT"/libyuv_devel-*.hpkg
+for p in "$OUT"/ffmpeg9-*.hpkg "$OUT"/ffmpeg9_devel-*.hpkg "$OUT"/libyuv-*.hpkg "$OUT"/libyuv_devel-*.hpkg; do
     echo "---- $(basename "$p")"
     package list -i "$p" | grep -E '^[[:space:]]*(provides|requires|version)'
 done
