@@ -18,13 +18,11 @@ under `build-599/bin/` start — `Compositor`, `ImageDecoder`, `MediaServer`,
 `dump-html-*`, and the four build-time generators. For scale: the figure
 recorded on the capture builder was `[363/2262]`.
 
-The WASM Cranelift JIT is **compiled in and exercised**, not stubbed:
-`bin/wasm --dump-native` emits native arm64 code per function, arithmetic is
-correct, and both fault-recovery paths return WASM traps instead of killing the
-process (a guard-page read gives `Memory access out of bounds`, `i32.div_s`
-by zero gives `Integer division overflow`). All four of those are now asserted
-by the driver's `craneliftcheck` and `wasmjit` phases rather than left to a
-manual check — see "WASM Cranelift JIT" below.
+The JS JIT is **on and verified end-to-end on Haiku arm64** (`-DENABLE_JS_JIT=ON`,
+issue #47). Cranelift / `WasmCompiler` were removed upstream (`bc27e72565`); the
+Wasm engine is now Rust and rides in on `ladybird-wasm-haiku.patch` (wg:jit). The
+driver's `wasmjit` phase runs wg:jit's `check-wasm-jit.sh` against `bin/wasm` and
+`bin/js` — see "WASM / JS JIT" below.
 
 **The chrome is now in this recipe's stack.** It did not used to be: the
 captured stack was headless-only, so it built no browser for `WebDriver` to
@@ -79,16 +77,21 @@ that fail — see "Monospace fonts" below.
 | Component | Version / ref | Notes |
 |---|---|---|
 | Builder | `c7g.8xlarge`, DeBeOS/Haiku arm64 (`hrev59996`) | native build, no cross |
-| Ladybird | commit `90998c5d` | `LibJS: Read the cloned source in TypedArray.prototype.set` |
-| Skia | `chrome/m148` (`13ffba253f`) | CPU raster, Ganesh no-GPU |
-| libpng | `1.6.53` + APNG patch + arch patch | APNG required by LibImageDecoders; arch patch so the NEON paths are compiled, not just referenced |
-| ICU | **78.3 from source**, into `lbdeps/icu78` | mandatory: LibUnicode uses ICU 78 C++ internals, so relaxing the pin to the system icu74 does not compile |
-| ffmpeg | `n7.1` | real devel build (repo ships none) |
-| libtommath | `1.3.0`, `-D__STDC_IEC_559__` | needs `mp_expt_n` (repo image had 1.2.0); the macro is what makes `mp_set_double` exist under clang |
+| Ladybird | release tag `2026.51.1` (`e73588885f`, 2026-12-17) | catch-up from the old `90998c5d` pin; a tested release point |
+| Skia | `chrome/m148` (`13ffba253f`), DeBeOS port rev #4 | CPU raster, Ganesh no-GPU; source ref unchanged, port revision bumped |
+| libpng | `1.6.53` + APNG patch + arch patch | the 2026.51.1 manifest drops `libpng[apng]`; retained until configure on the new tag is confirmed not to require `PNG_APNG_SUPPORTED` (issue #43) |
+| ICU | **78.3 from source**, into `lbdeps/icu78` | unchanged by the catch-up; LibUnicode uses ICU 78 C++ internals, so relaxing the pin to the system icu74 does not compile |
+| ffmpeg | **9.1** (wg:media) | staged by wg:media under `staging/ladybird-catchup/media/`; the catch-up manifest moves to 9.1 (adds `opus`, `vpx`, drops the `avformat` feature). Core bring-up runs with media disabled until it lands |
+| libyuv | new (wg:media) | new dependency in the 2026.51.1 manifest; owned by wg:media |
+| llvm-libc | new | new dependency in the 2026.51.1 manifest |
+| libtommath | `1.3.0`, `-D__STDC_IEC_559__` | the 2026.51.1 manifest drops `libtommath`; retained until configure confirms it is unused (issue #43) |
 | libavif | `1.4.2` from source | repo has 0.9.3, which has no `avifDecoder::repetitionCount` (DeBeOS #731) |
 | FastFloat | `v8.3.1` | header-only |
-| simdutf | from source | built static, CXX_STANDARD=20 |
-| simdjson | `5.0.2` (`simdjson_devel`) | from DeBeOS repo |
+| simdutf | `9.5.0` from source | was 9.1.0; built static, CXX_STANDARD=20 |
+| simdjson | `5.1.1` from source | was 4.6.4 at the old pin; built from source (repo `simdjson_devel` lags) |
+| curl | `8.24.0` | from DeBeOS repo (`curl_devel`); manifest override was 8.21.0 |
+| sqlite3 | `3.54.1` | from DeBeOS repo (`sqlite_devel`); manifest override was 3.53.3 |
+| libjpeg-turbo | `3.2.1` | from DeBeOS repo (`libjpeg_turbo_devel`); manifest override was 3.2.0 |
 | wuffs | `v0.3.3` | single-file header |
 | clang | `21.1.8` (`llvm21_clang`) | C++23, targets `aarch64-unknown-haiku` |
 | gcc | `13.3.0` | used as the Haiku link driver (see below) |
@@ -102,13 +105,27 @@ the whole sequence in order, each phase logging to `$LOGDIR/<phase>.log` and
 printing a `SENTINEL_<phase>_OK` line, so a detached run can be polled without
 a live SSH session. It also encodes the ordering constraints that are easy to
 get wrong by hand (the ffmpeg shims must be replaced before LibMedia links;
-Skia must exist before configure). Individual phases:
+Skia must exist before configure).
+
+`run-wall-build.sh core` is the catch-up headless bring-up: it stops at
+`corelink` (M2 = `WebContent`, `RequestServer`, `ImageDecoder`, `headless-shot`
+link) with media disabled. `run-wall-build.sh all` is the full native-chrome
+path (run with `HAIKU_UI=ON`). Individual phases:
 
 ```
-toolchain deps png icu ffmpeg lb skiafetch skiabuild pc configure build
-tommath avif          # re-runs of `deps` subsets, for iterating on one dep
-lbpatch               # re-apply the Haiku patch without re-cloning
+toolchain deps icu ffmpeg lb skiafetch skiabuild pc configure corelink build pdfjs
+avif                  # re-run of a `deps` subset, for iterating on one dep
+lbpatch               # re-apply the Haiku patch stack without re-cloning
 ```
+
+`phase_lbpatch` applies `patches/ladybird-haiku.patch` first, then any of
+`ladybird-services-haiku.patch`, `ladybird-wasm-haiku.patch`,
+`ladybird-audio-haiku.patch`, `ladybird-haiku-ui.patch` present under
+`patches/`, in that order — other groups drop a file in and nothing here
+changes. The Cranelift/WasmCompiler phases (`craneliftcheck`, `wasmjit`,
+`run-craneliftB.sh`) were removed with upstream commit `bc27e72565`; the
+replacement Rust Wasm / LibJS JIT checks ride in on `ladybird-wasm-haiku.patch`
+(wg:jit).
 
 The by-hand sequence it replaces, run natively on the builder as `baron` from
 `/boot/home`:
@@ -195,15 +212,10 @@ The by-hand sequence it replaces, run natively on the builder as `baron` from
     `WasmCompiler` and `WebWorker` services. See "Detaching a long build"
     below — `nohup` alone is not enough here.
 
-11. **Cranelift gates**: phase `craneliftcheck` runs between `configure` and
-    `build` and refuses to spend an hour compiling a browser whose WASM JIT has
-    silently switched itself off; phase `wasmjit` then builds `bin/wasm` and
-    actually runs the JIT. Both are in `all`. See "WASM Cranelift JIT" below for
-    why a green build is not evidence here.
-
-`scripts/run-craneliftB.sh` is an auxiliary track that reconfigures a separate
-`build-craneliftB` with `-DENABLE_CRANELIFT_JIT=ON` to prove LibWasm links the
-Cranelift WASM JIT (not stubbed).
+11. **JS/WASM JIT check**: phase `wasmjit` runs after `build`, builds `bin/wasm`
+    and `bin/js`, and runs wg:jit's `scripts/check-wasm-jit.sh`. `-DENABLE_JS_JIT=ON`
+    is on the configure line (verified on Haiku arm64, #47). Cranelift is gone;
+    see "WASM / JS JIT" below.
 
 ## Detaching a long build
 
@@ -326,9 +338,12 @@ Ladybird ones.
     does not apply.)
   - `Meta/CMake/rust_crate.cmake`: link Rust host build-scripts/proc-macros with
     Haiku's `cc` (gcc) not bare clang (clang-linked host artifacts crash exit
-    255); drop `-D warnings` (nightly std deprecation would be fatal).
-  - `Meta/CMake/sync_rust_ffi_header.cmake`: match cargo 1.100's new
-    `build/<crate>/<hash>/run/root-output` layout.
+    255); on Haiku append `-Zthreads=1` (the parallel rustc frontend re-enters a
+    metadata lock and panics under concurrent crate builds) and drop `-Dwarnings`
+    from `RUSTC_TARGET_FLAGS` (the newer nightly's std deprecations would be
+    fatal). (`sync_rust_ffi_header.cmake` needs no hunk now — upstream matches
+    both the old and the cargo-1.100 `build/<crate>/<hash>/run/root-output`
+    layouts.)
   - `Meta/CMake/compile_options.cmake`: `link_libraries(bsd network)` for
     Haiku's split libc; `-femulated-tls` (clang's `R_AARCH64_TLSDESC` relocs are
     unsupported by Haiku's arm64 runtime_loader); add `lbdeps/include`.
@@ -339,17 +354,20 @@ Ladybird ones.
     a `BUILD_TESTING=ON` headless `test-web` still gets Ladybird's resources —
     that block is also what leaves `CMakeLists.txt` at the blob the UI patch
     expects.
-  - `Libraries/LibCompositing/CMakeLists.txt`: `add_dependencies(LibCompositing
-    generate_GLFunctions.cpp)` — the WebGL codegen edge upstream never draws.
-    See "WebGL `GLFunctions.h` codegen" below; `phase_configure` asserts this
-    one survived the patch re-cut, because nothing else in the build does.
-  - `Libraries/LibJS/CMakeLists.txt`: `FLAP_ARCH` fallback via `uname -m`
-    (Haiku `uname -p` returns `other`, so `CMAKE_SYSTEM_PROCESSOR` is wrong).
   - `LibCore/Environment.cpp`: no `secure_getenv` on Haiku → plain `getenv`.
   - `LibCore/LocalServer.cpp`: include `<sys/ioctl.h>` for `FIONBIO`.
-  - `LibWasm/CMakeLists.txt` + `LibWasm/BytecodeInterpreter.cpp`: turn the
-    Cranelift JIT **on** for Haiku arm64 and add the two `uc_mcontext.elr`
-    sites its fault recovery needs — see "WASM Cranelift JIT" below.
+  - `Libraries/LibHTTP/Rust/src/disk_cache/entry.rs`: annotate the
+    `invalid_range` closure parameter (`std::num::TryFromIntError`); it is used
+    only in the linux/macOS cfg branches, so on the Haiku fallback branch its
+    type was never inferred (E0282).
+  - `Services/RequestServer/Rust/src/dns.rs`: `libc` (0.2.190) has no Haiku
+    `AI_CANONNAME`; add a `target_os = "haiku"` branch with the `<netdb.h>`
+    value `0x00000002` (E0425).
+  - Dropped at `2026.51.1`: the `LibCompositing` `generate_GLFunctions` edge
+    (WebGL codegen moved to Rust; ANGLE now consumed only by `compositorservice`
+    via the shim), the `LibJS` `FLAP_ARCH` fallback (gone upstream), and the
+    Cranelift `LibWasm/CMakeLists.txt` + `BytecodeInterpreter.cpp` hunks
+    (Cranelift removed, `bc27e72565`).
 - **`skia-haiku.patch`** — 2 source edits (plus `skia/args.gn`): add `__HAIKU__`
   to `SkFeatures.h`'s Unix detection, and a `__HAIKU__` branch in
   `SkMemory_malloc.cpp` (`malloc_usable_size` is `_DEFAULT_SOURCE`-guarded on
@@ -429,70 +447,24 @@ in `SOURCES` at `Libraries/LibHTTP/CMakeLists.txt:19`, is covered that way).
 That is why a dropped hunk here is invisible until a compile two hours in, and
 why `phase_configure` now greps `build.ninja` for the edge instead.
 
-## WASM Cranelift JIT
+## WASM / JS JIT
 
-The JIT was never a version-skew problem. `WASM_COMPILED_FAULT_RECOVERY_SUPPORTED`
-is set only for Windows, Apple, and Linux on x86_64/aarch64
-(`Libraries/LibWasm/CMakeLists.txt`), and when it is 0
-`try_cranelift_compile()` returns `false` outright
-(`Libraries/LibWasm/CraneliftBridge.cpp:1293`) — so on Haiku the entire JIT was
-off, and the `cranelift_trap_message` build error was a knock-on of that: the
-function sat inside the `#if` guard while `interpret()` calls it
-unconditionally.
+Cranelift and the separate `WasmCompiler` service were removed upstream
+(`bc27e72565`). At `2026.51.1` the Wasm engine is Rust and the LibJS optimizing
+JIT is a build option (`ENABLE_JS_JIT`); neither uses the old
+`WASM_COMPILED_FAULT_RECOVERY_SUPPORTED` / `CraneliftBridge` path, so the former
+`craneliftcheck` / `wasmjit` Cranelift gates and `scripts/run-craneliftB.sh` are
+gone.
 
-Two changes turn it on. `LibWasm/CMakeLists.txt` sets the flag for Haiku when
-`uname -m` is aarch64/arm64 (not `CMAKE_SYSTEM_PROCESSOR`, which is `other`
-here), and `BytecodeInterpreter.cpp` gets the Haiku arm64 branch of the
-fault-recovery context switch. Haiku's `mcontext_t` is `struct vregs`
-(`headers/posix/arch/arm64/signal.h`) and the resume address is `elr`, which
-`arch_restore_signal_frame()` copies back into the interrupted frame
-(`src/system/kernel/arch/arm64/arch_thread.cpp:289`) — so `elr` is both where
-the handler writes the trampoline address and where it reads the faulting PC.
-
-Verified at runtime, not just at link time:
-
-| check | result |
-|---|---|
-| `build.ninja` | `WASM_COMPILED_FAULT_RECOVERY_SUPPORTED=1`, `CraneliftBridge.cpp.o` (not `CraneliftStubs.cpp.o`) |
-| `wasm --dump-native -i` | `Function #0 'add' (100 bytes)` — real arm64 code |
-| 13 binary `i32` ops | all correct (`div_s(12,5)` → 2, `shl(12,5)` → 384, …) |
-| guard-page read | `Execution trapped: Memory access out of bounds` (SIGSEGV → `elr`) |
-| `i32.div_s` by zero | `Execution trapped: Integer division overflow` (SIGILL/SIGFPE → trap table) |
-
-> `bin/wasm` pushes `--arg` values onto a stack, so the **last** `--arg` becomes
-> parameter 0. Reading that backwards makes a correct JIT look like it swaps
-> every non-commutative operand.
-
-### Why this is a driver phase and not a note
-
-A capped JIT here does not fail anything. A 0 flag is not a compile error and
-not a link error; `try_cranelift_compile()` just answers `false` and every
-function quietly runs on the bytecode interpreter. `liblagom-wasm` still links,
-`bin/wasm` still runs, ninja still goes green, and the only trace is the absence
-of lines in `--dump-native` output that nobody is reading. That is exactly how
-the earlier `../ladybird-haiku-arm64-wave3.patch` stack came to ship
-an inert JIT for a whole wave while its notes recorded "cranelift ON": that
-patch hoisted `cranelift_trap_message` out of the guard, which fixes the *build
-error*, and stopped there — the flag stayed 0 (issue 599, Track B).
-
-So the two checks above are phases, and both fail the run:
-
-- `craneliftcheck` (after `configure`, before `build`) asserts
-  `ENABLE_CRANELIFT_JIT:BOOL=ON` in `CMakeCache.txt`, that *no* target compiles
-  with `WASM_COMPILED_FAULT_RECOVERY_SUPPORTED=0`, and that
-  `CraneliftBridge.cpp.o` and not `CraneliftStubs.cpp.o` is in `build.ninja`.
-  The `uname -m` probe regressing — which is all it would take — is caught here
-  in a second rather than after the build.
-- `wasmjit` (after `build`) builds `bin/wasm`, hand-assembles an 80-byte module
-  exporting `i32.add`, `i32.div_s` and `i32.load`, and asserts native code was
-  emitted for it plus the three runtime results in the table. `div_s` and `load`
-  are the chosen instructions because they are the two that reach the signal
-  paths the DeBeOS patch adds; nothing else in the recipe exercises them.
-
-`-DENABLE_CRANELIFT_JIT=ON` is also passed explicitly on the configure line now.
-It is the upstream default, but relying on a default makes the configure line
-silent about the one feature on this recipe that can disappear without
-complaint.
+- **JS JIT: on, verified end-to-end on Haiku arm64 (#47).** `-DENABLE_JS_JIT=ON`
+  is passed on the configure line (`scripts/configure-ladybird.sh` and
+  `phase_configure`). Its default would be OFF on Haiku — upstream derives it
+  from `CMAKE_SYSTEM_PROCESSOR`, which is `other` here — so it is set explicitly.
+- **Rust Wasm engine.** Compiles on `aarch64-unknown-haiku` only with
+  `ladybird-wasm-haiku.patch` (wg:jit); without it the engine fails to build
+  (`E0425 instruction_pointer`) and `check_cpu_features()` aborts at runtime.
+- **Check.** The `wasmjit` phase (after `build`) builds `bin/wasm` and `bin/js`
+  and runs wg:jit's `scripts/check-wasm-jit.sh "$BUILDDIR"`.
 
 ## Key build settings (from the live `build-wave2` CMakeCache)
 

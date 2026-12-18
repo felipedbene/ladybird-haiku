@@ -1,0 +1,327 @@
+diff --git a/UI/Haiku/Application.cpp b/UI/Haiku/Application.cpp
+index 18bb83085d6..1879bd4f550 100644
+--- a/UI/Haiku/Application.cpp
++++ b/UI/Haiku/Application.cpp
+@@ -22,6 +22,8 @@
+ #include <UI/Haiku/Application.h>
+ #include <UI/Haiku/DevToolsMessages.h>
+ #include <UI/Haiku/Messages.h>
++#include <UI/Haiku/NotificationBackendHaiku.h>
++#include <LibWebView/WebContentPage.h>
+ #include <UI/Haiku/Tab.h>
+ #include <UI/Haiku/WebViewBridge.h>
+ #include <UI/Haiku/GeolocationProviderHaiku.h>
+@@ -62,5 +64,13 @@ public:
+     virtual void MessageReceived(BMessage* message) override
+     {
++        if (message->what == kMsgNotificationClicked) {
++            auto id = message->GetUInt64("id", 0);
++            Application::post_to_core([id] {
++                if (NotificationBackendHaiku::s_instance != nullptr)
++                    NotificationBackendHaiku::s_instance->handle_click(id);
++            });
++            return;
++        }
+         BApplication::MessageReceived(message);
+     }
+ 
+@@ -131,6 +141,38 @@ bool Application::post_to_core(Function<void()> function)
+     return true;
+ }
+ 
++NonnullOwnPtr<WebView::NotificationBackend> Application::create_notification_backend()
++{
++    return make<NotificationBackendHaiku>();
++}
++
++void Application::focus_page_from_notification(WebView::WebContentPage& page)
++{
++    VERIFY(is_core_thread());
++    auto* target_view = page.view_if_exists();
++    if (target_view == nullptr)
++        return;
++    for (auto& entry : m_windows) {
++        auto& window = entry.value;
++        Optional<u64> tab_id;
++        window->for_each_tab([&](Tab& tab) {
++            if (static_cast<WebView::ViewImplementation*>(&tab.view()) == target_view)
++                tab_id = tab.id();
++        });
++        if (tab_id.has_value()) {
++            window->activate();
++            window->activate_tab(*tab_id);
++            return;
++        }
++    }
++}
++
++void Application::open_url_in_new_tab_from_notification(URL::URL const& url, Web::PageId, WebView::CanonicalTraversable*, WebView::IsPrivate)
++{
++    VERIFY(is_core_thread());
++    open_url_in_new_tab(url, Web::HTML::ActivateTab::Yes);
++}
++
+ ErrorOr<void> Application::create_stores()
+ {
+     VERIFY(is_core_thread());
+diff --git a/UI/Haiku/Application.h b/UI/Haiku/Application.h
+index a79a00168b3..24ef51def8b 100644
+--- a/UI/Haiku/Application.h
++++ b/UI/Haiku/Application.h
+@@ -128,6 +128,13 @@ private:
+     // Settings::set_geolocation_enabled path.)
+     virtual bool should_use_os_geolocation() const override { return false; }
+ 
++    // Web notifications (issue #54). The engine's NotificationManager asks once for the platform backend,
++    // then routes a notification click back to the UI: to the tab whose page is still open, or to a new tab
++    // on the notification's origin when the page has gone.
++    virtual NonnullOwnPtr<WebView::NotificationBackend> create_notification_backend() override;
++    virtual void focus_page_from_notification(WebView::WebContentPage&) override;
++    virtual void open_url_in_new_tab_from_notification(URL::URL const&, Web::PageId, WebView::CanonicalTraversable*, WebView::IsPrivate) override;
++
+     virtual void display_error_dialog(StringView error_message) const override;
+ 
+     // DevTools server state (issue #7). The base calls these when the Firefox DevTools server actually starts or
+diff --git a/UI/Haiku/CMakeLists.txt b/UI/Haiku/CMakeLists.txt
+index bff873df0e3..e2bbb6cf08c 100644
+--- a/UI/Haiku/CMakeLists.txt
++++ b/UI/Haiku/CMakeLists.txt
+@@ -8,6 +8,7 @@
+ add_executable(ladybird main.cpp)
+ target_sources(ladybird PRIVATE
+     Application.cpp
++    NotificationBackendHaiku.cpp
+     BookmarkStore.cpp
+     Bookmarks.cpp
+     BookmarksBar.cpp
+diff --git a/UI/Haiku/NotificationBackendHaiku.cpp b/UI/Haiku/NotificationBackendHaiku.cpp
+new file mode 100644
+index 00000000000..a81f8c7ed70
+--- /dev/null
++++ b/UI/Haiku/NotificationBackendHaiku.cpp
+@@ -0,0 +1,133 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/NotificationBackendHaiku.h>
++#include <UI/Haiku/Application.h>
++
++#include <AK/ByteString.h>
++#include <AK/Vector.h>
++#include <LibGfx/Bitmap.h>
++
++#include <Bitmap.h>
++#include <Notification.h>
++
++namespace Ladybird {
++
++NotificationBackendHaiku* NotificationBackendHaiku::s_instance = nullptr;
++
++NotificationBackendHaiku::NotificationBackendHaiku()
++{
++    s_instance = this;
++}
++
++NotificationBackendHaiku::~NotificationBackendHaiku()
++{
++    if (s_instance == this)
++        s_instance = nullptr;
++}
++
++// Copy a LibGfx bitmap into a fresh B_RGBA32 BBitmap, normalizing to Haiku's BGRA byte order. Mirrors
++// Tab::publish_favicon; notification icons are small (<= NotificationManager::icon_maximum_side on a side).
++static BBitmap* to_bbitmap(Gfx::Bitmap const& bitmap)
++{
++    auto width = bitmap.width();
++    auto height = bitmap.height();
++    if (width <= 0 || height <= 0)
++        return nullptr;
++
++    auto* result = new (nothrow) BBitmap(BRect(0, 0, width - 1, height - 1), B_RGBA32);
++    if (result == nullptr || result->InitCheck() != B_OK) {
++        delete result;
++        return nullptr;
++    }
++
++    bool swap_rb = bitmap.format() == Gfx::BitmapFormat::RGBA8888 || bitmap.format() == Gfx::BitmapFormat::RGBx8888;
++    auto row_bytes = static_cast<size_t>(width) * 4;
++    Vector<u8> buffer;
++    buffer.resize(row_bytes * static_cast<size_t>(height));
++    for (int y = 0; y < height; ++y) {
++        auto const* src = bitmap.scanline_u8(y);
++        auto* dst = buffer.data() + static_cast<size_t>(y) * row_bytes;
++        for (int x = 0; x < width; ++x) {
++            if (swap_rb) {
++                dst[x * 4 + 0] = src[x * 4 + 2];
++                dst[x * 4 + 1] = src[x * 4 + 1];
++                dst[x * 4 + 2] = src[x * 4 + 0];
++                dst[x * 4 + 3] = src[x * 4 + 3];
++            } else {
++                dst[x * 4 + 0] = src[x * 4 + 0];
++                dst[x * 4 + 1] = src[x * 4 + 1];
++                dst[x * 4 + 2] = src[x * 4 + 2];
++                dst[x * 4 + 3] = src[x * 4 + 3];
++            }
++        }
++    }
++    result->SetBits(buffer.data(), static_cast<int32>(buffer.size()), 0, B_RGBA32);
++    return result;
++}
++
++void NotificationBackendHaiku::show(WebView::PlatformNotification const& notification)
++{
++    BNotification system_notification(B_INFORMATION_NOTIFICATION);
++
++    auto const& data = notification.data;
++    auto title = data.title.to_byte_string();
++    system_notification.SetTitle(title.characters());
++
++    // Always show who the notification is from: the body with the attributed origin beneath it, or the origin
++    // alone when the page gave no body.
++    auto body = data.body.to_byte_string();
++    auto attribution = notification.attribution.to_byte_string();
++    auto content = body.is_empty() ? attribution : ByteString::formatted("{}\n{}", body, attribution);
++    system_notification.SetContent(content.characters());
++
++    // Group every Ladybird notification under one heading, and key it by the manager id so a renotify/replace with
++    // the same id takes the earlier one's place in the tray.
++    system_notification.SetGroup("Ladybird");
++    auto message_id = ByteString::number(notification.id);
++    system_notification.SetMessageID(message_id.characters());
++
++    if (notification.icon) {
++        if (BBitmap* icon = to_bbitmap(*notification.icon)) {
++            system_notification.SetIcon(icon); // SetIcon copies the bitmap
++            delete icon;
++        }
++    }
++
++    // A click relaunches us with this argument; main.cpp relays the id to the running browser. See the class note.
++    system_notification.SetOnClickApp(application_signature);
++    system_notification.AddOnClickArg(ByteString::formatted("--notification-click={}", notification.id).characters());
++
++    auto status = system_notification.Send();
++    if (status == B_OK) {
++        if (on_shown)
++            on_shown(notification.id);
++    } else {
++        if (on_failed)
++            on_failed(notification.id);
++    }
++}
++
++void NotificationBackendHaiku::close(u64 id)
++{
++    // Haiku's notification_server offers no way to retract a specific notification once sent; a shown one expires
++    // on its own timeout or when the user dismisses it. Report the browser-side close so the manager drops its
++    // record and the page's onclose fires; a tray entry still visible lingers until it times out.
++    if (on_closed)
++        on_closed(id, ByUser::No);
++}
++
++void NotificationBackendHaiku::handle_click(u64 id)
++{
++    // Runs on the Core thread (posted from the BApplication). The manager fires the page's onclick and focuses the
++    // tab, or opens the origin when the page is gone; a click also takes the notification down, so report it closed.
++    if (on_clicked)
++        on_clicked(id);
++    if (on_closed)
++        on_closed(id, ByUser::Yes);
++}
++
++}
+diff --git a/UI/Haiku/NotificationBackendHaiku.h b/UI/Haiku/NotificationBackendHaiku.h
+new file mode 100644
+index 00000000000..49ba1d264ce
+--- /dev/null
++++ b/UI/Haiku/NotificationBackendHaiku.h
+@@ -0,0 +1,46 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <LibWebView/NotificationBackend.h>
++
++namespace Ladybird {
++
++// The BMessage a relaunched instance sends the running browser to report a notification click (see the class note
++// and UI/Haiku/main.cpp). "id" (uint64) is the manager id of the clicked notification.
++static constexpr u32 kMsgNotificationClicked = 'lbNC';
++
++// Web notifications on Haiku, shown through the system notification_server with BNotification (issue #54).
++//
++// Threading: created and driven entirely on the Core thread [C] -- the thread that owns NotificationManager and
++// every other LibWebView object (Application.h). BNotification::Send() only messages notification_server over a
++// BMessenger, so it is safe to call from [C], which has no BApplication of its own.
++//
++// Click-through: the browser is B_MULTIPLE_LAUNCH (Ladybird.rdef), so the system cannot hand a click to this
++// running team as B_ARGV_RECEIVED; notification_server launches the OnClickApp signature instead. Each notification
++// therefore carries "--notification-click=<id>" as an OnClickArg. A click relaunches Ladybird with that argument;
++// the new instance forwards the id to the already-running browser over a BMessenger addressed by signature and
++// exits before creating any helper or a second BApplication (main.cpp). The running browser's LadybirdBApplication
++// routes the id to handle_click() on the Core thread, where the engine's NotificationManager fires the page's
++// onclick and focuses its tab, or reopens the origin when the page has gone.
++class NotificationBackendHaiku final : public WebView::NotificationBackend {
++public:
++    NotificationBackendHaiku();
++    virtual ~NotificationBackendHaiku() override;
++
++    virtual void show(WebView::PlatformNotification const&) override;
++    virtual void close(u64 id) override;
++
++    // Reached from the BApplication thread (via Application::post_to_core), so it runs on the Core thread.
++    void handle_click(u64 id);
++
++    // The one live backend (NotificationManager is a singleton), so main.cpp's click relay can reach it without a
++    // handle. Set in the constructor, cleared in the destructor.
++    static NotificationBackendHaiku* s_instance;
++};
++
++}
+diff --git a/UI/Haiku/main.cpp b/UI/Haiku/main.cpp
+index 02661557b23..16782921b6d 100644
+--- a/UI/Haiku/main.cpp
++++ b/UI/Haiku/main.cpp
+@@ -20,6 +20,10 @@
+ #include <UI/Haiku/WebViewBridge.h>
+ #include <UI/Haiku/GeolocationProviderHaiku.h>
+ #include <UI/Haiku/WindowModel.h>
++#include <UI/Haiku/NotificationBackendHaiku.h>
++
++#include <Message.h>
++#include <Messenger.h>
+ 
+ #include <sys/wait.h>
+ #include <unistd.h>
+@@ -76,6 +80,24 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
+ {
+     AK::set_rich_debug_enabled(true);
+ 
++    // A click on a Haiku notification relaunches us with --notification-click=<id> (the browser is
++    // B_MULTIPLE_LAUNCH, so the system cannot deliver the click to the running team directly). Hand that id to
++    // the already-running browser over a BMessenger addressed by signature, then exit before any helper process
++    // or a second BApplication is created. The running browser routes it to the notification backend on [C].
++    for (auto const& argument : arguments.strings) {
++        static constexpr auto click_prefix = "--notification-click="sv;
++        if (!argument.starts_with(click_prefix))
++            continue;
++        auto id = argument.substring_view(click_prefix.length()).to_number<u64>().value_or(0);
++        BMessenger browser(Ladybird::application_signature);
++        if (browser.IsValid()) {
++            BMessage click(Ladybird::kMsgNotificationClicked);
++            click.AddUInt64("id", id);
++            browser.SendMessage(&click);
++        }
++        return 0;
++    }
++
+     // Haiku has no system location service. Register a provider that reports available and gathers consent
+     // through a native allow/deny prompt; geolocation is then enabled below so the engine routes requests to it
+     // instead of answering every one with an emulated denial.

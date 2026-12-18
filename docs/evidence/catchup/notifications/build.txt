@@ -1,0 +1,28 @@
+Build evidence — notifications (#54), box i-0b68f58d15b5f1f4e (c9g.8xlarge, us-east-2),
+warm AMI #3 tree /boot/home/lb at upstream 2026.51.1 (e73588885f7).
+
+### Incremental build: notifications patch (slot 2) on ui+622 ###
+[1787/1803] Building CXX object UI/Haiku/CMakeFiles/ladybird.dir/NotificationBackendHaiku.cpp.o
+[1802/1803] Linking CXX executable bin/ladybird
+EXIT=0
+
+### Full stacked build: ui+622+permissions+notifications ###
+[1802/1802] Linking CXX executable bin/ladybird
+EXIT=0
+
+### Exported symbols (nm build-core/bin/ladybird) ###
+T Ladybird::Application::create_notification_backend()
+T Ladybird::Application::focus_page_from_notification(WebView::WebContentPage&)
+T Ladybird::Application::open_url_in_new_tab_from_notification(URL::URL const&, Web::PageId, WebView::CanonicalTraversable*, WebView::IsPrivate)
+T Ladybird::NotificationBackendHaiku::show(WebView::PlatformNotification const&)
+T Ladybird::NotificationBackendHaiku::close(unsigned long)
+T Ladybird::NotificationBackendHaiku::handle_click(unsigned long)
+
+### Patch stacking (git apply --check, OPTIONAL_PATCHES order) ###
+permissions (slot 1)  -> OK
+notifications (slot 2) -> OK   (on top of permissions)
+pip (slot 4)           -> OK   (on top of permissions + notifications)
+
+### Staged binary (ui+622+permissions+notifications) ###
+s3://haiku-graviton-668984504585-us-east-2/staging/ladybird-catchup/notifications/ladybird-notifications-perm-stack
+sha256 ab0e690c6564e55b53bc677733d8c74e9d255588904b1dd5774627c821c94b70

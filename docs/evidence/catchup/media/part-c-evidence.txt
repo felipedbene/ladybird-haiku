@@ -1,0 +1,27 @@
+### installed ffmpeg9 ABI in lbdeps
+Version: 63.24.100
+lrwxrwxrwx 1 baron root 23 Dec 18 00:15 /boot/home/lbdeps/lib/libavcodec.so -> libavcodec.so.63.24.100
+
+### pkgman installed media packages
+
+### liblagom-mediacodecs.so links ffmpeg v9 (avcodec 63)
+ 0x0000000000000001 (NEEDED)             Shared library: [libavcodec.so.63]
+ 0x0000000000000001 (NEEDED)             Shared library: [libavutil.so.61]
+ 0x0000000000000001 (NEEDED)             Shared library: [libswresample.so.7]
+
+### LibMediaCodecs.so timestamp (rebuilt against v9)
+-rwxr-xr-x 1 baron root 236464 Dec 18 00:28 lib/liblagom-mediacodecs.so.0.1.0
+
+### AudioServer (bin/ladybird-audio) built with HAIKU backend
+-rwxr-xr-x 1 baron root 500456 Dec 18 00:28 bin/ladybird-audio
+audio backend symbol present (PlaybackStreamHaiku):
+0000000000055f8c t void Core::Promise<AK::NonnullRefPtr<Audio::PlaybackStream>, AK::Error>::resolve<AK::NonnullRefPtr<Audio::PlaybackStreamHaiku>&>(AK::NonnullRefPtr<Audio::PlaybackStreamHaiku>&)
+00000000000556fc T Audio::PlaybackStreamHaiku::set_volume(double)
+0000000000030dc4 t Audio::PlaybackStreamHaiku::set_on_output_lost(AK::Function<void ()>)
+Haiku Media Kit
+
+### audio backend selected in configure
+
+### patch apply status (reapplied clean on e73588885f earlier)
+1
+3

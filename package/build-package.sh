@@ -35,7 +35,11 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 B=${B:-/boot/home/lb/build-wave2}
 OUT=${OUT:-/boot/home/lbpkg}
 COMMIT=$(cut -c1-8 "$B/COMMIT")
-VERSION="0~git${COMMIT}"
+# 2026.51.1 is a tagged upstream release, so the package takes the upstream
+# version directly instead of the 0~git<commit> scheme used before a tag
+# existed. This also guarantees BPackageVersion ordering over the live
+# 0~git90998c5d-9 (major 2026 > 0), so `pkgman update` replaces it.
+VERSION="${LADYBIRD_PKG_VERSION:-2026.51.1}"
 # Revision 2: same payload as 1; libpng16 is now required through the
 # `libpng16_apng` capability instead of `libpng16 >= 1.6.53-2` (see step 7).
 # Revision 3: adds the native DeBeOS browser front end (UI/Haiku, binary
@@ -69,7 +73,12 @@ VERSION="0~git${COMMIT}"
 # Revision 9: new application icon (#40): a BeOS-era beige plastic tile with a
 # red ladybug over a grey wireframe globe, drawn to stay legible at 16x16,
 # replacing the faint upstream badge.
-REVISION=9
+# 2026.51.1-2 (catchup): the #622 release-gate fixes on the 2026.51.1 paint path
+# (ladybird-622.patch) -- the refinement now engages on the text path (#88,
+# ~424 KB -> ~1 KB per keystroke) and the scroll blit band is extended to the
+# full shift overlap (option b), cutting scroll traffic from ~615 KB to ~397 KB
+# per notch. Same payload layout as -1. Supersedes 2026.51.1-1 and 0~git...-9.
+REVISION="${LADYBIRD_PKG_REVISION:-2}"
 PKG="ladybird-${VERSION}-${REVISION}-arm64.hpkg"
 R="$OUT/pkgroot"
 P="$R/apps/Ladybird"
@@ -80,10 +89,25 @@ mkdir -p "$P/bin" "$P/lib" "$P/share" "$R/bin" "$R/data/licenses" \
 
 # --- 1. binaries -------------------------------------------------------------
 # Ladybird is the browser (the native front end in UI/Haiku); headless-shot is
-# the screenshot tool; the rest are the helper processes the multi-process
-# engine launches (WebContent/Compositor/RequestServer/ImageDecoder/WebWorker),
-# plus WebDriver, and MediaServer/WasmCompiler/cranelift-compiler which
-# WebContent spawns lazily for media and WASM.
+# the port's own render-to-PNG tool (repo dir headless-shot/, wired under UI/ by
+# phase_lbpatch -- it is NOT an upstream target); the rest are the helper
+# processes the multi-process engine launches.
+#
+# At 2026.51.1 every service target carries a new OUTPUT_NAME (ladybird-*):
+#   WebContent->ladybird-render  Compositor->ladybird-gpu  RequestServer->ladybird-net
+#   ImageDecoder->ladybird-image WebDriver->ladybird-driver Hub->ladybird-hub
+#   SystemProbe->ladybird-probe  AudioServer->ladybird-audio
+#   VideoDecoderServer->ladybird-video  MediaServer->ladybird-media
+#   CameraServer->ladybird-camera  WebRTCClient->ladybird-webrtc
+# WebWorker folded into the renderer (Services/WebContent/Worker/), and
+# WasmCompiler / cranelift-compiler were removed upstream (bc27e72565); none of
+# those three is a binary at this pin. ladybird-reaper (ProcessReaper) is
+# Apple-only and is deliberately NOT listed.
+#
+# Two groups: the always-built engine/core services (hard-fail if missing), and
+# the media/native-chrome services (#46/#48), copied when the build produced
+# them so a headless-only package does not fail on a service it never built.
+#
 # Once the UI is part of the build, UI/CMakeLists.txt moves the helpers to
 # $B/libexec (set_helper_process_properties); everything else stays in $B/bin.
 # The package keeps revision 1's flat bin/ layout, which find_prefix() and the
@@ -93,8 +117,8 @@ mkdir -p "$P/bin" "$P/lib" "$P/share" "$R/bin" "$R/data/licenses" \
 # $B/bin after a UI rebuild writes fresh ones to $B/libexec, and packaging the
 # bin/ copy would ship stale helpers next to a new browser with nothing to
 # notice it. Remove the stale bin/ copies (or use a fresh build dir) instead.
-for b in Ladybird headless-shot WebContent Compositor RequestServer ImageDecoder \
-         WebWorker WebDriver MediaServer WasmCompiler cranelift-compiler; do
+copy_one() {
+    b=$1; required=$2
     if [ -f "$B/bin/$b" ] && [ -f "$B/libexec/$b" ]; then
         echo "stale duplicate: $b is in both $B/bin and $B/libexec" >&2
         exit 1
@@ -103,8 +127,23 @@ for b in Ladybird headless-shot WebContent Compositor RequestServer ImageDecoder
     for d in "$B/libexec" "$B/bin"; do
         if [ -f "$d/$b" ]; then src="$d/$b"; break; fi
     done
-    [ -n "$src" ] || { echo "missing binary: $b (looked in $B/libexec and $B/bin)" >&2; exit 1; }
+    if [ -z "$src" ]; then
+        if [ "$required" = required ]; then
+            echo "missing binary: $b (looked in $B/libexec and $B/bin)" >&2; exit 1
+        fi
+        echo "note: optional service $b not built -- skipping" >&2; return 0
+    fi
     cp "$src" "$P/bin/$b"
+}
+# Ladybird is the native front end; headless-shot the render-to-PNG tool.
+for b in Ladybird headless-shot \
+         ladybird-render ladybird-gpu ladybird-net ladybird-image ladybird-driver \
+         ladybird-hub ladybird-probe; do
+    copy_one "$b" required
+done
+# Media / native-chrome services (wg:media #46, wg:chrome #48).
+for b in ladybird-audio ladybird-video ladybird-media ladybird-camera ladybird-webrtc; do
+    copy_one "$b" optional
 done
 
 # --- 2. Ladybird's own libraries --------------------------------------------
@@ -174,7 +213,7 @@ exec /boot/system/apps/Ladybird/bin/headless-shot "$@"
 EOF
 cat > "$R/bin/ladybird-webdriver" <<'EOF'
 #!/bin/sh
-exec /boot/system/apps/Ladybird/bin/WebDriver "$@"
+exec /boot/system/apps/Ladybird/bin/ladybird-driver "$@"
 EOF
 cat > "$R/bin/ladybird" <<'EOF'
 #!/bin/sh

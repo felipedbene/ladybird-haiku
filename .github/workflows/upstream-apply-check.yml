@@ -1,0 +1,157 @@
+# Keep-current tracking for the Haiku port (issue #50).
+#
+# Every day, and on demand, this finds the newest upstream Ladybird release
+# tag, shallow-fetches it, and dry-runs the port's patch stack against it with
+# .github/scripts/upstream-apply-check.sh. The per-patch / per-file apply table
+# goes to the run's job summary; when any patch fails to apply, ONE tracking
+# issue labelled `catch-up` is opened or refreshed. When the stack applies
+# cleanly again, that issue is closed.
+#
+# Scope note (GitHub Actions): `schedule` only fires on workflows that live on
+# the default branch. Until this file is merged to `main`, run it by hand from
+# the Actions tab (workflow_dispatch) against the integration branch. See
+# docs/upstream-tracking.md.
+name: upstream-apply-check
+
+on:
+  schedule:
+    # 06:10 UTC daily. Upstream cuts a tagged alpha roughly weekly; a daily
+    # check keeps the report fresh without waiting for the next release.
+    - cron: "10 6 * * *"
+  workflow_dispatch:
+    inputs:
+      port_ref:
+        description: "Port branch/ref whose patch stack is checked"
+        required: false
+        default: "catchup/2026.51.1"
+      upstream_tag:
+        description: "Upstream tag to test against (blank = newest release)"
+        required: false
+        default: ""
+
+# Least privilege: read the port, write the tracking issue. Nothing else.
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-apply-check
+  cancel-in-progress: false
+
+jobs:
+  apply-check:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      UPSTREAM_REPO: LadybirdBrowser/ladybird
+      TRACKER_TITLE: "Upstream apply-check: Haiku patch stack needs rebasing"
+      TRACKER_LABEL: catch-up
+      PORT_REF: ${{ github.event.inputs.port_ref || 'catchup/2026.51.1' }}
+    steps:
+      - name: Check out the port patch stack
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.port_ref || 'catchup/2026.51.1' }}
+          fetch-depth: 1
+
+      - name: Resolve the upstream tag to test
+        id: tag
+        run: |
+          set -euo pipefail
+          override='${{ github.event.inputs.upstream_tag }}'
+          if [ -n "$override" ]; then
+            tag="$override"
+            echo "Using dispatch override tag: $tag"
+          elif tag="$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq .tag_name 2>/dev/null)" && [ -n "$tag" ]; then
+            echo "Newest release tag: $tag"
+          else
+            # No published release? Fall back to the most recent tag by name.
+            tag="$(gh api "repos/${UPSTREAM_REPO}/tags?per_page=1" --jq '.[0].name')"
+            echo "No release found; newest tag: $tag"
+          fi
+          [ -n "$tag" ] || { echo "could not resolve an upstream tag" >&2; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Shallow-fetch upstream at that tag
+        run: |
+          set -euo pipefail
+          tag='${{ steps.tag.outputs.tag }}'
+          rm -rf upstream
+          git clone --filter=blob:none --no-checkout --depth 1 \
+            --branch "$tag" "https://github.com/${UPSTREAM_REPO}.git" upstream
+          git -C upstream checkout "$tag"
+          git -C upstream --no-pager log -1 --format='upstream %H %ci'
+
+      - name: Dry-run the patch stack
+        id: check
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          chmod +x .github/scripts/upstream-apply-check.sh
+          PORT_DIR="$PWD" \
+          UPSTREAM_DIR="$PWD/upstream" \
+          UPSTREAM_TAG='${{ steps.tag.outputs.tag }}' \
+          SUMMARY_FILE="$PWD/apply-report.md" \
+            .github/scripts/upstream-apply-check.sh
+          echo "script_exit=$?" >> "$GITHUB_OUTPUT"
+          # Mirror the report into the run's job summary.
+          cat "$PWD/apply-report.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open, refresh or close the tracking issue
+        run: |
+          set -euo pipefail
+          any_fail='${{ steps.check.outputs.any_fail }}'
+          tag='${{ steps.tag.outputs.tag }}'
+          failed='${{ steps.check.outputs.failed_patches }}'
+          marker="<!-- upstream-apply-check-tracker -->"
+
+          # Make sure the label exists (no-op if it already does).
+          gh label create "$TRACKER_LABEL" --color FBCA04 \
+            --description "Upstream catch-up tracking" 2>/dev/null || true
+
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" \
+            --state open --label "$TRACKER_LABEL" \
+            --json number,title \
+            --jq ".[] | select(.title==\"$TRACKER_TITLE\") | .number" | head -1)"
+
+          if [ "$any_fail" = "1" ]; then
+            {
+              echo "$marker"
+              echo "_Automated report from \`.github/workflows/upstream-apply-check.yml\` — do not edit by hand; it is overwritten each run._"
+              echo
+              echo "Patches that do not apply onto \`$tag\`: **$failed**"
+              echo
+              cat apply-report.md
+              echo
+              echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            } > issue-body.md
+
+            if [ -n "$existing" ]; then
+              gh issue edit "$existing" --repo "$GITHUB_REPOSITORY" --body-file issue-body.md
+              gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" \
+                --body "Re-checked against \`$tag\`: still failing ($failed). Report refreshed."
+              echo "Updated tracking issue #$existing"
+            else
+              url="$(gh issue create --repo "$GITHUB_REPOSITORY" \
+                --title "$TRACKER_TITLE" \
+                --label "$TRACKER_LABEL" \
+                --body-file issue-body.md)"
+              echo "Opened tracking issue: $url"
+            fi
+          else
+            if [ -n "$existing" ]; then
+              gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" \
+                --body "Patch stack now applies cleanly against \`$tag\`. Closing."
+              gh issue close "$existing" --repo "$GITHUB_REPOSITORY"
+              echo "Closed tracking issue #$existing (stack clean)"
+            else
+              echo "Stack applies cleanly against $tag; no tracking issue needed."
+            fi
+          fi
+
+      - name: Fail the run when the stack does not apply
+        if: steps.check.outputs.any_fail == '1'
+        run: |
+          echo "Patch stack does not apply onto ${{ steps.tag.outputs.tag }}." >&2
+          echo "See the job summary and the '$TRACKER_TITLE' tracking issue." >&2
+          exit 1

@@ -1,0 +1,56 @@
+diff --git a/Services/RequestServer/Rust/src/curl.rs b/Services/RequestServer/Rust/src/curl.rs
+index 8b39f33eb06..3ccf2a428af 100644
+--- a/Services/RequestServer/Rust/src/curl.rs
++++ b/Services/RequestServer/Rust/src/curl.rs
+@@ -558,6 +558,51 @@ impl Multi {
+         };
+ 
+         loop {
++            // On Haiku, the runtime's reactor can fail to deliver the readable
++            // edge for data that arrives just after a socket is (re)registered
++            // with a new interest. libcurl hits this on every request: once the
++            // request is sent the watch flips to READABLE-only, and a slow
++            // dynamic response (e.g. news.ycombinator.com) then never wakes the
++            // task, while a fast already-buffered one (example.org) is read and
++            // works. Guard the missed edge by racing the reactor against a short
++            // level-poll that drives libcurl directly whenever the socket is in
++            // fact ready, draining while data remains. Other platforms have a
++            // reliable reactor, so keep the plain await there.
++            #[cfg(target_os = "haiku")]
++            let readiness = loop {
++                match tokio::time::timeout(
++                    std::time::Duration::from_millis(20),
++                    watched_socket.ready(interest),
++                )
++                .await
++                {
++                    Ok(Ok(readiness)) => break readiness,
++                    Ok(Err(_)) => return,
++                    Err(_elapsed) => {
++                        while socket::is_ready(&watched_socket.socket(), interest) {
++                            let Some(multi) = multi.upgrade() else {
++                                return;
++                            };
++                            let mut event_bitmask = 0;
++                            if interest.is_readable() {
++                                event_bitmask |= CURL_CSELECT_IN;
++                            }
++                            if interest.is_writable() {
++                                event_bitmask |= CURL_CSELECT_OUT;
++                            }
++                            multi.note_event_tick("curl-socket-ready");
++                            multi.socket_action(
++                                "multi_socket_action(socket,haiku-level-poll)",
++                                socket,
++                                event_bitmask,
++                            );
++                            drop(multi);
++                            tokio::task::yield_now().await;
++                        }
++                    }
++                }
++            };
++            #[cfg(not(target_os = "haiku"))]
+             let Ok(readiness) = watched_socket.ready(interest).await else {
+                 return;
+             };

@@ -1,0 +1,21 @@
+### ninja ladybird (final, incremental) tail ###
+[1796/1803] Building CXX object UI/Haiku/CMakeFiles/ladybird.dir/PageView.cpp.o
+[1797/1803] Building CXX object UI/Haiku/CMakeFiles/ladybird.dir/WindowModel.cpp.o
+[1798/1803] Building CXX object UI/Haiku/CMakeFiles/ladybird.dir/WebViewBridge.cpp.o
+[1799/1803] Building CXX object UI/Haiku/CMakeFiles/ladybird.dir/SessionStore.cpp.o
+[1800/1803] Building CXX object UI/Haiku/CMakeFiles/ladybird.dir/SessionHistorySnapshotStorage.cpp.o
+[1801/1803] Building CXX object UI/Haiku/CMakeFiles/ladybird.dir/BrowserWindow.cpp.o
+[1802/1803] Building CXX object UI/Haiku/CMakeFiles/ladybird.dir/Tab.cpp.o
+[1803/1803] Linking CXX executable bin/ladybird
+
+### UI/Haiku passkey objects built ###
+-rw-r--r-- 1 baron root 382896 Dec 18 16:48 /boot/home/lb/build-core/UI/Haiku/CMakeFiles/ladybird.dir/BrowserWindow.cpp.o
+-rw-r--r-- 1 baron root  44352 Dec 18 16:48 /boot/home/lb/build-core/UI/Haiku/CMakeFiles/ladybird.dir/PasskeyWindow.cpp.o
+-rw-r--r-- 1 baron root 436840 Dec 18 16:48 /boot/home/lb/build-core/UI/Haiku/CMakeFiles/ladybird.dir/Tab.cpp.o
+
+### linked binary ###
+-rwxr-xr-x 1 baron root 1813191 Dec 18 16:48 /boot/home/lb/build-core/bin/ladybird
+
+### toolchain ###
+Haiku ip-10-129-10-65.us-east-2.compu R1~beta6+development hrev59996 Dec 15 2026 14:46:16 arm64 arm64 Haiku
+clang version 21.1.8
