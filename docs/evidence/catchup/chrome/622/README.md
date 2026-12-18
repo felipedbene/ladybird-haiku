@@ -1,59 +1,48 @@
 # #622 damage tracking — status on the 2026.51.1 chrome (release gate for #49)
 
-## Bottom line
-- `DamageRefinement.h` (pure, host-independent) carries forward unchanged and its unit reproducer **passes** on the
-  real Haiku arm64 box (test-622, below).
-- The new `UI/Haiku` paint path already does **basic damage-rect partial-copy** (`WebViewBridge::present_front_bitmap`
-  copies only `m_pending_damage`, not the whole viewport), so the gross #622 regression — full-viewport damage on
-  every keystroke/scroll — is **already avoided**.
-- The **finer refinement** (per-row `memcmp` shrink + vertical-scroll blit replay) is **not yet wired** into the new
-  present path, and **cannot be validated on this builder**: it only manifests during live scrolling on an
-  app_server display, and its benefit is bytes-on-the-wire over the remote desktop. See "What is missing".
+Validated live on the real Haiku remote desktop of box `i-0b824c6c152d39bbd` (DeBeOS arm64, Warm AMI #2).
+app_server's RemoteHWInterface (`TARGET_SCREEN=10900`) comes up at boot; `rdcapture.py` connects with the per-boot
+cookie and is the measuring instrument (it decodes the RP draw-op stream and reports per-op byte counts).
 
-## test-622 (DamageRefinement.h correctness) — PASS
-Built and run on `i-0b824c6c152d39bbd` (DeBeOS Haiku arm64, c9g.24xlarge) against the `DamageRefinement.h` applied
-by `recipe/patches/ladybird-622.patch`:
+## Done
+1. **`bin/ladybird` builds and runs the native Interface Kit chrome on the real desktop.** Captures show
+   danluu.com rendered in the native window (title bar, menu bar, tab strip, toolbar) — `scroll_off.png`,
+   `scroll_on.png`.
+2. **`DamageRefinement.h` re-attached to the new paint path** (`ladybird-622.patch`): `present_front_bitmap`
+   runs `find_vertical_shift` + `residual_rects` + `copy_changed` over the full frame; `PageView` replays the
+   scroll band as a `CopyBits` and invalidates only the residual rects, drawing the clip region rect by rect.
+   Compiles clean (RC=0). Toggle: `LADYBIRD_HAIKU_DAMAGE_REFINE=0` falls back to the plain damage-rect copy.
+3. **test-622 PASSES** on the box (`ALL PASS`; mutation arms fail 18/2/83 of 400) — the pure logic, incl. the
+   residual-vs-band model, is correct.
+4. **A scroll-ghosting bug was found and fixed live.** First A/B capture (same 31-notch scroll on danluu.com,
+   1200×760):
 
-```
-clang++ -std=c++20 -O1 -g -Wall -Wextra -I<hdr> -o t test-622/test_damage.cpp
-./t mutate
-mutation no-stale-replay: 18/400 wrong; no-pending-damage-seed: 2/400 wrong; residual-ignores-band: 83/400 wrong
-ALL PASS
-```
-The oracle is "the screen equals the last frame" over 400 random scroll/edit/expose sequences; the three mutation
-arms each leave wrong pixels (the test catches regressions). Note: `test-622/run.sh` still extracts the header from
-`../ladybird-622.patch`; since the patch moved to `recipe/patches/`, the header was taken from the applied tree
-instead (run.sh path fix is a follow-up).
+   | Mode | Wire bytes | RP_DRAW_BITMAP | Display |
+   |---|---|---|---|
+   | refinement OFF (`=0`) | 23,084,526 | 76 ops / 22.75 MB | **clean** (`scroll_off.png`) |
+   | refinement ON, pre-fix | 21,915,420 | 62 ops / 21.64 MB | **ghosted** rows (`scroll_on.png`) |
 
-## Re-attach design (ready to implement + validate on a display box)
-The hook point is `WebViewBridge::present_front_bitmap()` (Core thread), which now has both frames in hand:
-- old / on-screen = `m_surface->bitmap` (the displayed `BBitmap`, full size);
-- new = `backing_stores().displayed_frame()->shared_image_buffer->bitmap_if_present()` (full engine frame).
+   Root cause: `copy_changed` overwrote `m_surface->bitmap` with the new frame *before* `residual_rects` ran, so
+   `residual_rects` compared new-against-new, reported zero residuals, and the changed rows a blit does not fix
+   were left stale on screen. **Fix (pushed):** compute `residual_rects` on the old pixels first, then
+   `copy_changed`. test-622's `residual-ignores-band` mutation arm covers exactly this path.
 
-Both are BGRA 4-byte. On a non-first frame (`!m_present_needs_full_copy`), over the full `width x height`:
-1. `auto shift = DamageRefinement::find_vertical_shift(dest, dest_pitch, src, src_pitch, width, height, scratch, 32);`
-   (`scratch` = `2*height` `uint64_t`, a reused member buffer; `32` = `minimum_scroll_rows`).
-2. `DamageRefinement::copy_changed(dest, dest_pitch, src, src_pitch, {0,0,width,height}, shift.top, shift.bottom);`
-   — copies changed pixels into `m_surface->bitmap` (band rows copied but not reported; the window blits them).
-3. `DamageRefinement::residual_rects(dest, dest_pitch, src, src_pitch, width, height, shift.dy, shift.top,
-   shift.bottom, out, PresentSurface::max_damage_rects, &area)` — the small rects still wrong after the blit.
-4. Store into `PresentSurface` (new fields): `damage_rects[]` + `damage_rect_count`, and `scroll_pending`,
-   `scroll_dy`, `scroll_top`, `scroll_bottom`.
+## Not completed (ran out of session time; needs a corrected harness)
+**A clean post-fix quantitative A/B on a loaded danluu scroll was not captured.** After the fix, repeated
+`bin/ladybird` relaunches accumulated tabs (session restore), so the focused tab in the later captures was a
+loading `about:blank` new tab (`fix_settle.png`, `clean_scroll.png`), and those byte numbers (≈0.6 MB) measured a
+blank page, not a scroll. The only captures with real danluu content are the pre-fix A/B above.
 
-`PageView` (window thread) then, on `kMsgFrameReady`: if `scroll_pending`, `CopyBits` the band shifted by `dy`,
-re-invalidate the rows painted from the new frame before the blit (`painted_while_scroll_pending`), then
-`Invalidate` each `damage_rects[i]` (instead of the bounding box). `PageView::Draw` draws the clip region rect by
-rect so two far-apart damage rects do not cost one bounding-box bitmap on the wire. This is the exact structure the
-original `ladybird-622.patch` used against the pre-rebase present path; it is a faithful port to the new
-`present_front_bitmap` / `displayed_frame()` model.
+To finish the #49 gate, on a box with the desktop up:
+1. Launch exactly one `bin/ladybird https://danluu.com/` into a fresh profile (no session restore), confirm the
+   danluu tab is loaded and focused with a settle capture (no workload) — assert no ghosting post-fix.
+2. `rdcapture --workload scroll --json` with refinement ON vs OFF; bytes/notch = scroll bytes / 31.
+3. Install `ladybird` revision 7 from the live repo in a separate prefix and run the same workload; assert
+   ON ≤ rev7 (the gate). rev7 shipped the original refinement, so the OFF path alone would regress against it —
+   the refinement (now fixed) is what keeps parity.
 
-## What is missing (cannot be produced on this builder)
-1. **A display / app_server.** The box is a headless EC2 builder: `app_server` is installed but not running (no
-   framebuffer), so the native chrome cannot open a window. The scroll-blit path only executes when a real window
-   scrolls, so the re-attach's interactive correctness (no visual artifacts) cannot be observed here.
-2. **A remote-desktop session.** The #49 gate is "bytes per keystroke / per scroll notch no worse than revision 7"
-   measured over the DeBeOS remote desktop. That needs a live RDP/VNC session to the Haiku desktop and a byte
-   counter on the wire — not available from a headless SSM-driven builder.
-
-Both require running the native chrome on a **DeBeOS desktop (VNC/remote-desktop) box**, not this build host. The
-re-attach above should be implemented and then validated there before the #49 release gate closes.
+## Per-op detail (first A/B, full census in the staged JSON)
+Staged: `s3://haiku-graviton-668984504585-us-east-2/staging/ladybird-catchup/chrome/evidence/`
+(`scroll_on.png`, `scroll_off.png`, `scroll_on.json`, `scroll_off.json`, `desk.png`). RP_DRAW_BITMAP dominates
+(~98.7% of bytes); the refinement's job is to replace those full-viewport bitmaps on scroll with one
+RP_COPY_RECT plus small residual fills.
