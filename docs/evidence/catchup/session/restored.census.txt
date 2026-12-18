@@ -1,0 +1,159 @@
+GLYPH_RASTERISER_OK=Noto Sans (Regular), units_per_EM=2048
+CONNECTED=1
+MESSAGES=3787
+ELAPSED_S=8.18
+STOP_REASON=deadline
+SCREEN=1200x760
+TOKENS=6
+DRAWING_OPS=2348
+STATE_OPS=1439
+OTHER_OPS=0
+UNDECODED_DRAWING_OPS=0
+UNDECODED_NO_RECT_OPS=0
+ESTIMATED_TEXT_OPS=0
+GLYPH_RASTERISER=notosans:/boot/system/data/fonts/ttfonts/NotoSans-Regular.ttf (8 file(s) from /boot/system/data/fonts/ttfonts)
+GLYPH_TRUTH=1
+GLYPH_TRUTH_WHY=ok
+TEXT_OPS=21
+TEXT_RUNS_RASTERISED=21
+TEXT_CHARS=171
+TEXT_GLYPHS=160
+TEXT_GLYPHS_MISSING=0
+TEXT_INK_PIXELS=4978
+TEXT_INK_VISIBLE=4970
+TEXT_INVISIBLE_RUNS=0
+TEXT_INK_BBOX=21,32,1189,139
+TEXT_SYNTHETIC_FACE_RUNS=0
+TEXT_TRANSFORMED_RUNS=0
+TEXT_INK_AXES=-10.01,-9.21,-7.13,-5.19,-4.76,-3.58,-1.55,-0,1.43
+TEXT_TRAILING_BYTES=0
+STRING_WIDTH_QUERIES=0
+BITMAPS_DECODED=9
+BITMAPS_PLACEHOLDER=0
+CLIPPED_OUT_OPS=16
+TRUNCATED_MESSAGES=0
+UNKNOWN_CODES=-
+WIRE_BYTES=2550375
+PLAIN_BYTES=2550375
+WIRE_COMPRESSED=0
+WIRE_SEGMENTS_COMPRESSED=0
+WIRE_SEGMENTS_RAW=0
+WIRE_RATIO=1.000
+FRAME_BOUNDARIES=0
+FRAME_BOUNDARY_SEQ_GAPS=0
+FRAME_OPS_MAX=0
+PIXELS_TOUCHED=1215832
+BLACK_TOPRIGHT=211
+BLACK_SCREEN=16717
+BLACK_TOPRIGHT_STRICT=211
+BLACK_SCREEN_STRICT=16717
+TOPRIGHT_REGION=1063,0,1199,69
+TOPRIGHT_PIXELS=9590
+TOPRIGHT_TOKENS=18,262,notoken
+TOPRIGHT_DRAWERS=3
+
+=== rdcapture summary ===================================
+target        : 127.0.0.1:10900  (1200x760)
+connected     : True   messages=3787   elapsed=8.18s   stop=deadline
+wire          : plain (nothing negotiated)  on-wire=2550375 B  protocol=2550375 B  ratio=1.000x  segments=0+0raw
+offsets applied as translation: no (see OFFSETS note in source)
+view transform modelled       : no -- the raster does NOT depend on RP_SET_OFFSETS
+clipping applied              : yes
+
+--- per token -------------------------------------------
+token 1        created=True deleted=False
+    offsets   : (0,0)
+    drawing=0      state=13     other=0    undecoded_drawing=0
+    breakdown : DRAW_STRING=0 DRAW_BITMAP=0 FILL=0 STROKE=0 INVERT=0
+    bbox      : none   pixels_touched=0
+    top ops   : RP_CREATE_STATE=1, RP_SET_HIGH_COLOR=1, RP_SET_LOW_COLOR=1, RP_SET_PEN_SIZE=1, RP_SET_STROKE_MODE=1, RP_SET_BLENDING_MODE=1, RP_SET_PATTERN=1, RP_SET_DRAWING_MODE=1
+token 17       created=True deleted=False
+    offsets   : (0,0)
+    drawing=9      state=40     other=0    undecoded_drawing=0
+    breakdown : DRAW_STRING=1 DRAW_BITMAP=3 FILL=2 STROKE=3 INVERT=0
+    bbox      : (20,20)-(171,71)   pixels_touched=1501
+    top ops   : RP_SET_DRAWING_MODE=15, RP_SET_HIGH_COLOR=6, RP_ENABLE_SYNC_DRAWING=4, RP_SET_PATTERN=3, RP_CONSTRAIN_CLIPPING_REGION=3, RP_DRAW_BITMAP_RECTS=2, RP_STROKE_LINE=2, RP_FILL_RECT=2
+token 18       created=True deleted=False
+    offsets   : (1072,29) (0,0) (1072,29) (1065,25) (1065,67) (1065,0) (1065,25) (1065,26) (1147,29) (1072,29) (1114,29) (1072,47) ... 18 distinct-runs total
+    drawing=2209   state=1238   other=0    undecoded_drawing=0
+    breakdown : DRAW_STRING=5 DRAW_BITMAP=3 FILL=1100 STROKE=1101 INVERT=0
+    bbox      : (1064,-1)-(1200,108)   pixels_touched=20628
+    top ops   : RP_SET_HIGH_COLOR=1159, RP_FILL_RECT=1095, RP_STROKE_LINE=1089, RP_SET_DRAWING_MODE=19, RP_SET_OFFSETS=18, RP_CONSTRAIN_CLIPPING_REGION=13, RP_STROKE_LINE_ARRAY=9, RP_SET_LOW_COLOR=7
+token 55       created=True deleted=False
+    offsets   : (110,161)
+    drawing=0      state=13     other=0    undecoded_drawing=0
+    breakdown : DRAW_STRING=0 DRAW_BITMAP=0 FILL=0 STROKE=0 INVERT=0
+    bbox      : none   pixels_touched=0
+    top ops   : RP_CREATE_STATE=1, RP_SET_HIGH_COLOR=1, RP_SET_LOW_COLOR=1, RP_SET_PEN_SIZE=1, RP_SET_STROKE_MODE=1, RP_SET_BLENDING_MODE=1, RP_SET_PATTERN=1, RP_SET_DRAWING_MODE=1
+token 62       created=True deleted=False
+    offsets   : (200,200)
+    drawing=0      state=13     other=0    undecoded_drawing=0
+    breakdown : DRAW_STRING=0 DRAW_BITMAP=0 FILL=0 STROKE=0 INVERT=0
+    bbox      : none   pixels_touched=0
+    top ops   : RP_CREATE_STATE=1, RP_SET_HIGH_COLOR=1, RP_SET_LOW_COLOR=1, RP_SET_PEN_SIZE=1, RP_SET_STROKE_MODE=1, RP_SET_BLENDING_MODE=1, RP_SET_PATTERN=1, RP_SET_DRAWING_MODE=1
+token 262      created=True deleted=False
+    offsets   : (80,163) (0,0) (80,163) (80,60) (80,82) (88,120) (172,120) (256,120) (340,124) (371,123) (373,125) (80,159) ... 13 distinct-runs total
+    drawing=84     state=112    other=0    undecoded_drawing=0
+    breakdown : DRAW_STRING=15 DRAW_BITMAP=3 FILL=16 STROKE=50 INVERT=0
+    bbox      : (75,31)-(1108,825)   pixels_touched=749381
+    top ops   : RP_SET_HIGH_COLOR=29, RP_STROKE_LINE_1PX_COLOR=22, RP_CONSTRAIN_CLIPPING_REGION=19, RP_SET_DRAWING_MODE=17, RP_DRAW_STRING=15, RP_SET_OFFSETS=13, RP_STROKE_LINE_ARRAY=13, RP_SET_LOW_COLOR=10
+no-token ops   created=False deleted=False
+    offsets   : (none seen)
+    drawing=46     state=10     other=0    undecoded_drawing=0
+    breakdown : DRAW_STRING=0 DRAW_BITMAP=0 FILL=46 STROKE=0 INVERT=0
+    bbox      : (0,0)-(1199,759)   pixels_touched=444322
+    top ops   : RP_FILL_REGION_COLOR_NO_CLIPPING=46, RP_INVALIDATE_REGION=6, RP_COOKIE_METHOD_PER_BOOT=1, RP_SET_CURSOR=1, RP_SET_CURSOR_VISIBLE=1, RP_MOVE_CURSOR_TO=1
+
+--- TOP-RIGHT REGION verdict ----------------------------
+region        : x in [1063, 1200), y in [0, 70)  -> box (1063,0)-(1199,69)
+  token 18     drawing_ops=2209   bbox=(1064,-1)-(1200,108)
+  token 262    drawing_ops=84     bbox=(75,31)-(1108,825)
+  no-token     drawing_ops=46     bbox=(0,0)-(1199,759)
+pixels        : 9590 total, 211 pure black (2.2%), 211 black-or-guessed
+whole screen  : 912000 total, 16717 pure black (1.8%), 16717 black-or-guessed
+
+--- BYTE CENSUS (#58 M2) ----------------------------------
+plain stream  : 2550349 bytes in 3787 messages (673.4 B/msg mean)
+op                                    count        bytes       mean    share
+RP_DRAW_BITMAP                            5      2452830   490566.0   96.18%
+RP_FILL_RECT                           1107        28782       26.0    1.13%
+RP_STROKE_LINE                         1099        28574       26.0    1.12%
+RP_SET_HIGH_COLOR                      1197        16758       14.0    0.66%
+RP_DRAW_BITMAP_RECTS                      4         8600     2150.0    0.34%
+RP_STROKE_LINE_ARRAY                     22         3148      143.1    0.12%
+RP_FILL_REGION_COLOR_NO_CLIPPING         46         2436       53.0    0.10%
+RP_SET_CURSOR                             1         1974     1974.0    0.08%
+RP_CONSTRAIN_CLIPPING_REGION             38         1316       34.6    0.05%
+RP_SET_DRAWING_MODE                      54          756       14.0    0.03%
+RP_FILL_RECT_GRADIENT                    10          724       72.4    0.03%
+RP_STROKE_LINE_1PX_COLOR                 22          660       30.0    0.03%
+RP_DRAW_STRING                           21          656       31.2    0.03%
+RP_SET_OFFSETS                           35          630       18.0    0.02%
+(17 more opcodes)                         -         2505          -    0.10%
+
+BITMAP_PIXEL_BYTES=2461430 (96.51%)  -- DRAW_BITMAP + DRAW_BITMAP_RECTS
+COPY_RECT_BYTES=0              -- blit instruction, no pixels
+BITMAP_PATH_BYTES=2461430 (96.51%)   -- the two above combined
+TEXT_PATH_BYTES=656 (0.03%)
+OTHER_BYTES=88263 (3.46%)         -- vector geometry, state, input
+
+--- TEXT --------------------------------------------------
+rasteriser    : Noto Sans (Regular), units_per_EM=2048
+font files    : notosans:/boot/system/data/fonts/ttfonts/NotoSans-Regular.ttf (8 file(s) from /boot/system/data/fonts/ttfonts)
+runs          : 21 received, 21 rasterised, 0 estimated
+glyphs        : 160 drawn, 0 with no outline, 4978 ink pixels (4970 changed the picture)
+ink bbox      : (21,32)-(1189,139)
+GLYPH_TRUTH   : YES (ok)
+fidelity      : ASSERTABLE -- that text drew, how many runs and glyphs, their origins, advances and ink box, and the DIRECTION the ink ran in (so a rotation or shear that was decoded and discarded fails, #494).  NOT ASSERTABLE -- pixel equality with app_server (family cannot be recovered from the wire, and hinting/subpixel filtering differ), nor sub-degree accuracy of the rotation, nor the exact widening of a false-bold outline: the transform and the contour offset are applied to FreeType's outline here and to an AGG path there, so the two agree on geometry and not on pixels.
+  'SESSION PAGE 1 - Ladybir' origin=(114.0,49.0) size=12.0 glyphs=25 ink=857/857 axis=-0.0 
+  'File'                   origin=(88.0,74.8) size=12.0 glyphs=4 ink=88/88 axis=-7.1 
+  'Edit'                   origin=(124.0,74.8) size=12.0 glyphs=4 ink=100/100 axis=-3.6 
+  'View'                   origin=(162.0,74.8) size=12.0 glyphs=4 ink=128/128 axis=-4.8 
+  'History'                origin=(205.0,74.8) size=12.0 glyphs=7 ink=182/182 axis=-5.2 
+  'Bookmarks'              origin=(262.0,74.8) size=12.0 glyphs=9 ink=292/292 axis=-1.6 
+  'Go'                     origin=(342.0,74.8) size=12.0 glyphs=2 ink=78/78 axis=-10.0 
+  'Help'                   origin=(375.0,74.8) size=12.0 glyphs=4 ink=123/123 axis=-9.2 
+  ... 13 more run(s)
+=========================================================
+wrote PNG : /tmp/pf/restored.png
+       text is ground truth: 21 run(s), 160 glyph(s), 4970 visible ink pixels, from notosans:/boot/system/data/fonts/ttfonts/NotoSans-Regular.ttf (8 file(s) from /boot/system/data/fonts/ttfonts). Assert on the census (runs/glyphs/origins/advances/ink box), NOT on pixel equality with app_server: the wire does not carry the font family, and hinting and subpixel filtering differ.
