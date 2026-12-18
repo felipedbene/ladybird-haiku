@@ -1,41 +1,36 @@
-# wg:release — revision 8 release candidate (issue #49) — RESULT
+# wg:release — release-2 (issue #49): BeOS icon, OUTPUT_NAME, version 2026.51.1-1
 
-Branch: catchup/release. PR: #85 (into catchup/2026.51.1). Box: i-0c3e6edc0d6618f93 (RUNNING).
+Branch: catchup/release-2. PR: #86 (into catchup/2026.51.1). Box: i-0c3e6edc0d6618f93 (RUNNING).
 
-## Result: RC BUILT, PACKAGED and STAGED (not published, not merged — per brief).
+## Result
+- (A) Icon: merged origin/main; BeOS HVIF icon (#41) ported into recipe/patches/ladybird-haiku-ui.patch
+  (Ladybird.rdef vector_icon, 62->91 lines) + icon/ files. Binary carries BEOS:ICON (VICN 1495 B) + APP_SIG.
+- (A) Version: ladybird-2026.51.1-1-arm64.hpkg. PROVEN to supersede live 0~git90998c5d-9 on the box:
+  `pkgman` => "upgrade package ladybird-0~git90998c5d-9 to 2026.51.1-1 ... Changes applied".
+  Issue #49 title/body updated from "revision 8".
+- (B) OUTPUT_NAME "Ladybird" pinned on the ladybird target (recipe/patches/ladybird-haiku-ui.patch);
+  build emits bin/Ladybird directly; PR #85 lowercase normalization dropped from phase_build + build-package.sh.
+- pdf.js 5.6.205 dist zip mirrored to s3 .../release/; install-pdfjs.sh falls back to it (sha512 verified).
 
-Full 2026.51.1 stack built HAIKU_UI=ON into /boot/home/lb/build-rev8, ninja 2508/2508:
-core, services, wasm, audio, net, **webrtc (#84)**, ui (+chrome-fix #80), 622,
-permissions, notifications, session, pip, passkeys, **extensions (#75)**.
-Binaries: bin/ladybird + all helpers (ladybird-render/gpu/net/image/driver/hub/probe/
-audio/video/media/**camera**/**webrtc**) + headless-shot. ffmpeg9 linked
-(libavcodec.so.63/libavutil.so.61/libswresample.so.7 -> ffmpeg9; libyuv.so -> libyuv).
+## Artifacts in S3 (.../staging/ladybird-catchup/release/)
+- ladybird-2026.51.1-1-arm64.hpkg  sha256 f1bab143e3dc1e7fb22031fdbb4a4f9d5ee2df382fc0d70eb4b89292ac5d437d
+- pdfjs-5.6.205-dist.zip (mirror, sha512 verified)
+- (unchanged from release-1) ffmpeg9/ffmpeg9_devel/libyuv/libyuv_devel, rollback/ rev9, WARM_AMI
 
-## Artifacts in S3 (s3://haiku-graviton-668984504585-us-east-2/staging/ladybird-catchup/release/)
-- ladybird-0~gite7358888-8-arm64.hpkg  sha256 849406a3ce6066765e5552a53294de86dd0e4c33b571ac885b34ccb8cf1f35fb
-- ffmpeg9-9.1-1-arm64.hpkg              sha256 fe75eae191d38f5bf14ca4f0b25c14f2b39027d29254e3dda9893eb22e0ac43e
-- libyuv-1994-1-arm64.hpkg              sha256 4917656c63c85a5e1d13b0720c1f0a696266d5ec5f319203e1f23efe3f609b2f
-- ffmpeg9_devel / libyuv_devel          (staged; sha256 in release.sha256)
-- rollback/ladybird-0~git90998c5d-9-arm64.hpkg sha256 966404307fff3777984f530d0514a75679607f5449ba048d4ca28491fbaf7dcd
-  (= CURRENTLY LIVE build, revision 9 at old pin; brief said rev7, live verified rev9)
-- WARM_AMI = ami-0793ad298a106acca (Warm AMI #4, lbcu-warm-rev8-rc-20261218-141035, --no-reboot)
+## Smoke (native desktop, TARGET_SCREEN=10900, --temporary-profile, rdcapture.py) -- 9/11
+- smoke-hn-rendered.png: live HN renders in chrome; address bar shows URL (#80 R1); bookmarks bar on fresh profile (#80 R2); Extensions menu (#75).
+- smoke-pdf.png: PDF opens inline (pdf.js viewer toolbar, "Dummy PDF file").
+- smoke-video.png: HTML5 <video> PLAYING (ffmpeg9 decode), real frame + controls at 00:05/00:06.
+- smoke-notif-prompt.png: notification permission prompt ("...wants to send you notifications", Allow/Never allow).
+- smoke-extensions.png: about:extensions page (#75) with "Install from file..." UI.
+- smoke-ublock-listed.png: uBlock Origin 1.77.4 signed .xpi loaded via --load-extension; uO toolbar icon active.
+- Icon: BEOS:ICON on bin/Ladybird (listres), new BeOS tile+ladybug+globe.
 
-## Build/patch fixes (PR #85)
-1. phase_pc: prefer ffmpeg9 pool pkg; remove stale lbdeps ffmpeg7 .pc + libs/headers (else links ffmpeg7).
-2. phase_lbpatch: git clean untracked leftovers (UI/Haiku) so UI patch re-applies on reused box.
-3. ladybird-net-haiku.patch: drop redundant dns.rs AI_CANONNAME hunk (dup of core).
-4. ladybird-haiku-ui-notifications.patch: rebase MessageReceived hunk onto #80 bare handler.
-5. ladybird-webrtc-haiku.patch: drop redundant helper_processes hunk (WebRTCClient already in set on clean tree).
-6. recipe+package: handle 2026.51.1 lowercase 'ladybird' chrome binary.    [committed; push blocked by GitHub 503]
-7. ladybird-haiku-ui-extensions.patch: URL::about("extensions") -> URL::Parser::basic_parse("about:extensions"). [committed; push blocked by GitHub 503]
-   pdf.js 5.6.205 download from github failed (outage); reused identical pinned bundle from build-599 (operator step).
-
-## Smoke (headless-shot, rev8)
-- https://news.ycombinator.com/ renders full front page (hn-rev8.png) — confirms #71 net fix (not blank).
-- PDF via bundled pdf.js viewer loads without WebContent crash (pdf-rev8.png).
-
-## Remaining (box left RUNNING for these)
-- Full GUI desktop smoke (TARGET_SCREEN=10900, rdcapture): address bar #80 R1, bookmarks bar #80 R2,
-  <video> playback, PiP pop-out, notification permission prompt, uBlock Origin .xpi install + about:extensions.
-- Push of fixes 6-7 + screenshots (blocked by GitHub 503 outage — commits are local).
-- #622 release-gate measurement (bytes/keystroke, bytes/scroll) + test-622 on the rev8 tree.
+## Not captured (box left running for a follow-up)
+- PiP pop-out: ladybird-haiku-ui-pip.patch compiles into the build, but PiP is triggered by the video
+  right-click context menu and rdcapture has no secondary-click workload.
+- uBlock ad-block before/after + about:extensions listing: uBlock loads and its toolbar icon is active, but
+  (1) the d3ward adblock tester is archived (no live score), and (2) --load-extension side-loads, so
+  about:extensions (which lists profile-installed extensions) shows none. A clean demo needs the
+  "Install from file..." GUI flow (file picker) + a live ad page.
+- #622 byte measurement: owned by a separate group on another box (per coordinator).
