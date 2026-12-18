@@ -123,6 +123,16 @@ copy_one() {
     fi
     cp "$src" "$P/bin/$b"
 }
+# 2026.51.1: upstream create_ladybird_bundle() names the chrome binary after the
+# `ladybird` target (lowercase) on Haiku; earlier pins emitted `Ladybird`. The
+# package, its Deskbar entry, the Ladybird.rsrc resources, mimeset and the
+# launcher wrappers all key on the capitalized name, so normalize to it here:
+# copy the lowercase build output to `Ladybird` when only the lowercase exists.
+for d in "$B/libexec" "$B/bin"; do
+    if [ -f "$d/ladybird" ] && [ ! -f "$d/Ladybird" ]; then
+        cp "$d/ladybird" "$d/Ladybird"
+    fi
+done
 # Ladybird is the native front end; headless-shot the render-to-PNG tool.
 for b in Ladybird headless-shot \
          ladybird-render ladybird-gpu ladybird-net ladybird-image ladybird-driver \

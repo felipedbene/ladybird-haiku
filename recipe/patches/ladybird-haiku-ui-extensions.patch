@@ -490,7 +490,7 @@ diff --git a/UI/Haiku/ExtensionSupport.cpp b/UI/Haiku/ExtensionSupport.cpp
 new file mode 100644
 --- /dev/null
 +++ b/UI/Haiku/ExtensionSupport.cpp
-@@ -0,0 +1,227 @@
+@@ -0,0 +1,228 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -512,6 +512,7 @@ new file mode 100644
 +#include <AK/String.h>
 +#include <AK/StringBuilder.h>
 +#include <LibURL/URL.h>
++#include <LibURL/Parser.h>
 +#include <LibWebView/Application.h>
 +#include <LibWebView/Extension.h>
 +#include <LibWebView/ExtensionRegistry.h>
@@ -709,7 +710,7 @@ new file mode 100644
 +void Application::open_extensions_manager()
 +{
 +    VERIFY(is_core_thread());
-+    auto url = URL::about("extensions"sv);
++    auto url = URL::Parser::basic_parse("about:extensions"sv).release_value();
 +    auto* window = active_window_if_any();
 +    if (!window)
 +        window = &new_window({ url });

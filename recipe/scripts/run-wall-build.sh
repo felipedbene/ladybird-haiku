@@ -205,6 +205,18 @@ phase_lbpatch() {
 		[ -n "$f" ] && git apply -R --quiet "$f" 2>/dev/null || true
 	done
 	git checkout -- .
+	# A reused box accumulates untracked files from a prior patch apply that the
+	# reverse-apply above cannot always undo: when a patch was last applied in a
+	# slightly different form, `git apply -R` does not match and leaves its new
+	# files behind, and the forward `git apply` below then refuses with
+	# "<file>: already exists in working directory" (every new file under
+	# UI/Haiku/ from ladybird-haiku-ui.patch hits this). `git checkout -- .`
+	# only restores tracked files, so remove untracked ones too to bring the
+	# tree back to the target tag -- but preserve the out-of-source build trees
+	# (build-*) that this and other groups reuse. (-e keeps the plain checkout's
+	# promise not to delete the build dir; without -x, gitignored paths are kept
+	# regardless.)
+	git clean -fdq -e 'build-*'
 
 	# Core platform patch. Kept on `patch -p1`: it is what every build has used
 	# against this checkout; `git apply` is stricter about context.
@@ -274,6 +286,41 @@ phase_pc() {
 	mkdir -p "$PREFIX/lib/pkgconfig"
 	cp "$RECIPE"/pkgconfig/*.pc "$PREFIX/lib/pkgconfig/"
 	ln -sf libpng16.pc "$PREFIX/lib/pkgconfig/libpng.pc"
+
+	# Media at 2026.51.1 is the ffmpeg9_devel + libyuv_devel POOL packages
+	# (wg:media, #46): ffmpeg 9.1, SONAME libavcodec.so.63 / libswresample.so.7,
+	# linking the repo opus/libvpx1.16/dav1d. ffmpeg9_devel ships its own
+	# libav*-ladybird.pc / libswresample-ladybird.pc in /boot/system. This
+	# recipe's from-source ffmpeg7 shims (Version 61/.so.5, staged into $PREFIX
+	# by provision-deps.sh and copied just above) sit on $PKG_CONFIG_PATH ahead
+	# of /boot/system, so without this they shadow ffmpeg9 and the browser links
+	# ffmpeg7 -- a silent downgrade the derive-requires step then records as a
+	# `ffmpeg7` require. When the ffmpeg9 pool package is installed, drop the
+	# stale lbdeps ffmpeg shims so pkg-config resolves ffmpeg9. If it is absent
+	# (headless core bring-up, or a from-source `ffmpeg` phase), the lbdeps
+	# shims stay and the old behaviour is unchanged.
+	if [ -e /boot/system/develop/lib/pkgconfig/libavcodec-ladybird.pc ]; then
+		rm -f "$PREFIX"/lib/pkgconfig/libavcodec-ladybird.pc \
+		      "$PREFIX"/lib/pkgconfig/libavutil-ladybird.pc \
+		      "$PREFIX"/lib/pkgconfig/libavformat-ladybird.pc \
+		      "$PREFIX"/lib/pkgconfig/libswresample-ladybird.pc
+		# Also drop the from-source ffmpeg7 libraries and headers a previous
+		# `ffmpeg` phase staged into lbdeps. lbdeps sits ahead of /boot/system on
+		# the CMake library and include search paths, so find_library resolves
+		# PkgConfig::AVCODEC to $PREFIX/lib/libavcodec.so (ffmpeg7, SONAME 61)
+		# even though the .pc above now points at ffmpeg9 -- the browser would
+		# link ffmpeg7 and derive-requires would record `ffmpeg7`. Remove them so
+		# ffmpeg9 (/boot/system) resolves for both the link and the headers.
+		rm -f "$PREFIX"/lib/libavcodec.so* "$PREFIX"/lib/libavutil.so* \
+		      "$PREFIX"/lib/libswresample.so* "$PREFIX"/lib/libavformat.so* \
+		      "$PREFIX"/lib/libavdevice.so* "$PREFIX"/lib/libavfilter.so* \
+		      "$PREFIX"/lib/libswscale.so* "$PREFIX"/lib/libpostproc.so* 2>/dev/null || true
+		rm -rf "$PREFIX"/include/libavcodec "$PREFIX"/include/libavutil \
+		       "$PREFIX"/include/libswresample "$PREFIX"/include/libavformat \
+		       "$PREFIX"/include/libavdevice "$PREFIX"/include/libavfilter \
+		       "$PREFIX"/include/libswscale "$PREFIX"/include/libpostproc 2>/dev/null || true
+	fi
+
 	pkg-config --exists libavcodec-ladybird \
 		|| { echo "libavcodec-ladybird.pc not visible" >&2; return 1; }
 
@@ -393,11 +440,22 @@ phase_corelink() {
 phase_build() {
 	take_cargo_lock || return 1
 	cd "/boot/home/lb/$BUILDDIR"
-	ninja -j"$JOBS" ladybird WebContent WebDriver headless-shot
-	test -x bin/Ladybird \
-		|| { echo "bin/Ladybird not produced" >&2; return 1; }
+	# WebRTCClient is back in ladybird_helper_processes at 2026.51.1
+	# (ladybird-webrtc-haiku.patch, #69/#84), so `ninja ladybird` builds it as a
+	# helper dependency; name it explicitly too so a failure to produce it is
+	# caught here rather than silently dropped from the package.
+	ninja -j"$JOBS" ladybird WebContent WebDriver WebRTCClient headless-shot
+	# 2026.51.1: upstream create_ladybird_bundle() names the chrome binary after
+	# the target -- `ladybird` (lowercase) -- on Haiku; earlier pins produced
+	# `Ladybird`. Accept the lowercase output (what this pin actually links).
+	test -x bin/ladybird -o -x bin/Ladybird \
+		|| { echo "bin/ladybird (chrome) not produced" >&2; return 1; }
 	test -x bin/headless-shot \
 		|| { echo "bin/headless-shot not produced -- build-package.sh will refuse" >&2; return 1; }
+	# ladybird-webrtc is a helper, so it is written to libexec once the UI build
+	# relocates helpers there (it may also appear in bin on a helper-only build).
+	test -x libexec/ladybird-webrtc -o -x bin/ladybird-webrtc \
+		|| { echo "ladybird-webrtc (WebRTCClient) not produced" >&2; return 1; }
 }
 
 # Bundle the Mozilla pdf.js viewer into the resource tree. The engine renders
