@@ -236,3 +236,233 @@ index 0000000000..4eb321eef8
 +}
 +
 +}
+diff --git a/UI/Haiku/PageView.cpp b/UI/Haiku/PageView.cpp
+index 9d9c0c055b..a372426124 100644
+--- a/UI/Haiku/PageView.cpp
++++ b/UI/Haiku/PageView.cpp
+@@ -13,6 +13,7 @@
+ #include <UI/Haiku/WebViewBridge.h>
+ 
+ #include <Autolock.h>
++#include <Region.h>
+ #include <String.h>
+ #include <Window.h>
+ 
+@@ -128,7 +129,28 @@ void PageView::Draw(BRect update_rect)
+     BRect source = update_rect & frame_rect;
+     if (source.IsValid()) {
+         SetDrawingMode(B_OP_COPY);
+-        DrawBitmap(m_surface->bitmap, source, source);
++        // #622: update_rect is only the bounding box. app_server clips drawing to the dirty region; drawing it rect
++        // by rect keeps two small damage rects far apart from costing one bitmap the size of their bounding box on
++        // the remote desktop.
++        BRegion clip;
++        GetClippingRegion(&clip);
++        if (clip.CountRects() > 1) {
++            for (int32 i = 0; i < clip.CountRects(); ++i) {
++                BRect part = clip.RectAt(i) & source;
++                if (part.IsValid())
++                    DrawBitmap(m_surface->bitmap, part, part);
++            }
++        } else {
++            DrawBitmap(m_surface->bitmap, source, source);
++        }
++    }
++    // The bitmap already holds the scrolled frame after a pending blit; record what we paint from it so [W] can
++    // replay it shifted (#622, see PresentSurface::scroll_pending).
++    if (m_surface->scroll_pending) {
++        Gfx::IntRect painted { static_cast<int>(update_rect.left), static_cast<int>(update_rect.top),
++            update_rect.IntegerWidth() + 1, update_rect.IntegerHeight() + 1 };
++        auto& recorded = m_surface->painted_while_scroll_pending;
++        recorded = recorded.is_empty() ? painted : recorded.united(painted);
+     }
+     // Whatever the frame does not cover (mid-resize) gets the page background, as Qt's paintEvent does
+     // (UI/Qt/WebContentView.cpp:903-910).
+@@ -416,17 +438,51 @@ void PageView::MessageReceived(BMessage* message)
+ {
+     switch (message->what) {
+     case kMsgFrameReady: {
+-        BRect dirty;
++        Gfx::IntRect damage;
++        bool scroll = false;
++        int dy = 0;
++        Gfx::IntRect band;
++        Gfx::IntRect stale;
++        Gfx::IntRect rects[PresentSurface::max_damage_rects];
++        int rect_count = 0;
+         {
+             BAutolock locker(m_surface->lock);
+             m_surface->frame_message_pending = false;
+-            auto damage = m_surface->damage;
++            damage = m_surface->damage;
+             m_surface->damage = {};
+-            if (damage.is_empty())
++            rect_count = m_surface->damage_rect_count;
++            for (int i = 0; i < rect_count; ++i)
++                rects[i] = m_surface->damage_rects[i];
++            m_surface->damage_rect_count = 0;
++            scroll = m_surface->scroll_pending;
++            if (scroll) {
++                dy = m_surface->scroll_dy;
++                band = { 0, m_surface->scroll_top, m_surface->size.width(), m_surface->scroll_bottom - m_surface->scroll_top };
++                stale = m_surface->painted_while_scroll_pending;
++                m_surface->scroll_pending = false;
++                m_surface->painted_while_scroll_pending = {};
++            }
++            if (damage.is_empty() && !scroll && rect_count == 0)
+                 return;
+-            dirty = BRect(damage.left(), damage.top(), damage.right() - 1, damage.bottom() - 1);
+         }
+-        Invalidate(dirty);
++        auto to_brect = [](Gfx::IntRect r) { return BRect(r.left(), r.top(), r.right() - 1, r.bottom() - 1); };
++        if (scroll) {
++            // #622: one RP_COPY_RECT on the wire instead of a full-view RP_DRAW_BITMAP. app_server copies the clean
++            // rows and re-dirties the rest at the destination.
++            CopyBits(to_brect(band.translated(0, dy)), to_brect(band));
++            // Pixels painted from the new frame before the blit were moved by it once more: paint them again shifted.
++            if (!stale.is_empty()) {
++                auto moved = stale.translated(0, -dy).intersected(band);
++                if (!moved.is_empty())
++                    Invalidate(to_brect(moved));
++            }
++        }
++        if (rect_count > 0) {
++            for (int i = 0; i < rect_count; ++i)
++                Invalidate(to_brect(rects[i]));
++        } else if (!damage.is_empty()) {
++            Invalidate(to_brect(damage));
++        }
+         return;
+     }
+     case kMsgCursorChanged: {
+diff --git a/UI/Haiku/PresentSurface.h b/UI/Haiku/PresentSurface.h
+index c5a21e5739..0d1bdf6bef 100644
+--- a/UI/Haiku/PresentSurface.h
++++ b/UI/Haiku/PresentSurface.h
+@@ -38,7 +38,24 @@ struct PresentSurface final : public AtomicRefCounted<PresentSurface> {
+     // Written by [C] (WebViewBridge::present_front_bitmap), read by [W] (PageView::Draw).
+     BBitmap* bitmap { nullptr };
+     Gfx::IntSize size;
+-    Gfx::IntRect damage;                        // accumulated until [W] invalidates it
++    Gfx::IntRect damage;                        // accumulated until [W] invalidates it: bbox of damage_rects
++
++    // #622: finer damage than `damage`'s bounding box, for the remote desktop (see DamageRefinement.h). A scroll
++    // leaves two small rects far apart (an overlay scrollbar thumb and the exposed strip) whose bounding box is the
++    // whole view; invalidating them one by one keeps the repaint, and the wire traffic, to what changed.
++    static constexpr int max_damage_rects = 8;
++    Gfx::IntRect damage_rects[max_damage_rects];
++    int damage_rect_count { 0 };
++    // A scroll [C] found by row comparison: before invalidating, [W] blits window rows [scroll_top + scroll_dy,
++    // scroll_bottom + scroll_dy) to [scroll_top, scroll_bottom). `bitmap` already holds the scrolled frame, so a
++    // paint from it before the blit lands on the blit's source; Draw records it in painted_while_scroll_pending and
++    // [W] repaints that area again, shifted, after the blit.
++    bool scroll_pending { false };
++    int scroll_dy { 0 };
++    int scroll_top { 0 };
++    int scroll_bottom { 0 };
++    Gfx::IntRect painted_while_scroll_pending;
++
+     rgb_color background { 255, 255, 255, 255 };
+     BCursor* pending_cursor { nullptr };        // handed from [C] to [W]
+ 
+diff --git a/UI/Haiku/WebViewBridge.cpp b/UI/Haiku/WebViewBridge.cpp
+index 87a39a4f92..d864b17dd6 100644
+--- a/UI/Haiku/WebViewBridge.cpp
++++ b/UI/Haiku/WebViewBridge.cpp
+@@ -15,6 +15,7 @@
+ #include <LibWebView/URL.h>
+ #include <LibWebView/WebContentPage.h>
+ #include <UI/Haiku/Application.h>
++#include <UI/Haiku/DamageRefinement.h>
+ #include <UI/Haiku/Messages.h>
+ #include <UI/Haiku/WebViewBridge.h>
+ 
+@@ -24,6 +25,9 @@
+ 
+ namespace Ladybird {
+ 
++// #622: shortest run of rows worth replaying as a blit instead of redrawing.
++static constexpr int minimum_scroll_rows = 32;
++
+ static Gfx::Color to_gfx_color(rgb_color color)
+ {
+     return Gfx::Color(color.red, color.green, color.blue, color.alpha);
+@@ -182,13 +186,53 @@ void WebViewBridge::present_front_bitmap()
+             m_present_needs_full_copy = true;
+         }
+ 
+-        auto copy_rect = m_present_needs_full_copy ? Gfx::IntRect { {}, size } : m_pending_damage.intersected({ {}, size });
++        namespace DR = DamageRefinement;
+         auto* destination = static_cast<u8*>(m_surface->bitmap->Bits());
+         auto destination_pitch = static_cast<size_t>(m_surface->bitmap->BytesPerRow());
+-        auto row_bytes = static_cast<size_t>(copy_rect.width()) * 4;
+-        for (int y = copy_rect.top(); y < copy_rect.bottom(); ++y)
+-            __builtin_memcpy(destination + y * destination_pitch + copy_rect.left() * 4, bitmap->scanline_u8(y) + copy_rect.left() * 4, row_bytes);
+-        m_surface->damage = m_surface->damage.is_empty() ? copy_rect : m_surface->damage.united(copy_rect);
++        auto const* source = bitmap->scanline_u8(0);
++        auto source_pitch = static_cast<size_t>(bitmap->pitch());
++        // #622 refinement on by default; LADYBIRD_HAIKU_DAMAGE_REFINE=0 falls back to the plain damage-rect copy
++        // (the A/B toggle the #49 gate measures against).
++        static bool const refine = !([] { auto* v = getenv("LADYBIRD_HAIKU_DAMAGE_REFINE"); return v && v[0] == '0'; }());
++
++        m_surface->scroll_pending = false;
++        m_surface->damage_rect_count = 0;
++
++        if (m_present_needs_full_copy || !refine) {
++            auto copy_rect = m_present_needs_full_copy ? Gfx::IntRect { {}, size } : m_pending_damage.intersected({ {}, size });
++            auto row_bytes = static_cast<size_t>(copy_rect.width()) * 4;
++            for (int y = copy_rect.top(); y < copy_rect.bottom(); ++y)
++                __builtin_memcpy(destination + y * destination_pitch + copy_rect.left() * 4, source + static_cast<size_t>(y) * source_pitch + copy_rect.left() * 4, row_bytes);
++            m_surface->damage = m_surface->damage.is_empty() ? copy_rect : m_surface->damage.united(copy_rect);
++        } else {
++            // Old frame is still in m_surface->bitmap, new in `source`. Shrink the damage to the rows/spans that
++            // actually change on screen and find a vertical scroll the window can replay as a blit (#622).
++            int const w = size.width();
++            int const h = size.height();
++            if (m_scroll_scratch.size() < static_cast<size_t>(2 * h))
++                m_scroll_scratch.resize(2 * h);
++            auto shift = DR::find_vertical_shift(destination, destination_pitch, source, source_pitch, w, h, m_scroll_scratch.data(), minimum_scroll_rows);
++            // Copies every differing pixel into destination; band rows are copied but reported via the blit instead.
++            DR::copy_changed(destination, destination_pitch, source, source_pitch, DR::Rect { 0, 0, w, h }, shift.top, shift.bottom);
++            DR::Rect rects[PresentSurface::max_damage_rects];
++            long area = 0;
++            int const count = DR::residual_rects(destination, destination_pitch, source, source_pitch, w, h, shift.dy, shift.top, shift.bottom, rects, PresentSurface::max_damage_rects, &area);
++            if (shift.is_valid()) {
++                m_surface->scroll_pending = true;
++                m_surface->scroll_dy = shift.dy;
++                m_surface->scroll_top = shift.top;
++                m_surface->scroll_bottom = shift.bottom;
++            }
++            Gfx::IntRect bbox;
++            for (int i = 0; i < count; ++i) {
++                Gfx::IntRect r { rects[i].x, rects[i].y, rects[i].width, rects[i].height };
++                m_surface->damage_rects[i] = r;
++                bbox = bbox.is_empty() ? r : bbox.united(r);
++            }
++            m_surface->damage_rect_count = count;
++            if (!bbox.is_empty())
++                m_surface->damage = m_surface->damage.is_empty() ? bbox : m_surface->damage.united(bbox);
++        }
+     }
+     m_pending_damage = {};
+     m_present_needs_full_copy = false;
+diff --git a/UI/Haiku/WebViewBridge.h b/UI/Haiku/WebViewBridge.h
+index d6faac4396..596d3f0b84 100644
+--- a/UI/Haiku/WebViewBridge.h
++++ b/UI/Haiku/WebViewBridge.h
+@@ -8,6 +8,7 @@
+ 
+ #include <AK/NonnullOwnPtr.h>
+ #include <AK/NonnullRefPtr.h>
++#include <AK/Vector.h>
+ #include <LibGfx/Size.h>
+ #include <LibWebView/ContextMenuRequest.h>
+ #include <LibWebView/ViewImplementation.h>
+@@ -91,6 +92,7 @@ private:
+     bool m_viewport_push_pending { false };
+     Gfx::IntRect m_pending_damage;
+     bool m_present_needs_full_copy { true };
++    Vector<u64> m_scroll_scratch; // #622 find_vertical_shift scratch (2*height), reused across presents
+ };
+ 
+ }
