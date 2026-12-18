@@ -1,0 +1,23 @@
+<!doctype html><html><head><meta charset="utf-8"><title>PiP test</title>
+<style>
+html,body{margin:0;height:100%;background:#102030;color:#fff;font:22px sans-serif}
+#status{position:fixed;left:0;top:0;right:0;height:56px;line-height:56px;text-align:center;background:#2a7d46;z-index:9}
+#v{position:absolute;left:50%;top:90px;transform:translateX(-50%);width:600px;height:338px;background:#000}
+#pad{position:absolute;left:0;right:0;top:480px;bottom:0}
+</style></head><body>
+<div id="status">CLICK LOWER AREA TO TOGGLE PiP</div>
+<video id="v" src="file:///boot/home/lb/Tests/LibMedia/big_buck_bunny_5s.webm" loop muted playsinline></video>
+<div id="pad"></div>
+<script>
+const v=document.getElementById('v'), s=document.getElementById('status');
+async function toggle(){
+  try{ await v.play(); }catch(e){}
+  try{
+    if(document.pictureInPictureElement){ await document.exitPictureInPicture(); s.textContent='EXIT requested'; }
+    else { await v.requestPictureInPicture(); s.textContent='PiP REQUESTED'; }
+  }catch(e){ s.textContent='PiP ERR '+e; }
+}
+document.body.addEventListener('click', toggle);
+v.addEventListener('enterpictureinpicture',()=>{s.textContent='ENTERED PiP';});
+v.addEventListener('leavepictureinpicture',()=>{s.textContent='RETURNED TO PAGE';});
+</script></body></html>

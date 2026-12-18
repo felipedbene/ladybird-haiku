@@ -1,0 +1,364 @@
+diff --git a/UI/Haiku/Application.h b/UI/Haiku/Application.h
+--- a/UI/Haiku/Application.h
++++ b/UI/Haiku/Application.h
+@@ -107,6 +107,10 @@
+     // Private browsing is real here: each private window's views take the engine's ephemeral session (in-memory
+     // cookie/storage/HSTS/favicon jars, history disabled), isolated from the on-disk default session.
+     virtual bool supports_private_browsing_windows() const override { return true; }
++    // Picture-in-Picture (issue #56): the engine's PictureInPictureManager calls these on the Core thread.
++    // The UI supports it and builds a floating Haiku window per request (UI/Haiku/PictureInPictureWindow).
++    virtual bool supports_picture_in_picture() const override { return true; }
++    virtual OwnPtr<WebView::PictureInPictureWindow> create_picture_in_picture_window(WebView::WebContentPage& requesting_page, WebView::CanonicalTraversable&, Gfx::IntSize video_size) override;
+ 
+     virtual Optional<WebView::ViewImplementation&> active_web_view() const override;
+ 
+diff --git a/UI/Haiku/Application.cpp b/UI/Haiku/Application.cpp
+--- a/UI/Haiku/Application.cpp
++++ b/UI/Haiku/Application.cpp
+@@ -26,6 +26,9 @@
+ #include <UI/Haiku/WebViewBridge.h>
+ #include <UI/Haiku/GeolocationProviderHaiku.h>
+ #include <UI/Haiku/WindowModel.h>
++#include <UI/Haiku/PictureInPictureWindow.h>
++#include <LibWebView/PictureInPictureWindow.h>
++#include <LibWebView/WebContentPage.h>
+ 
+ #include <Alert.h>
+ #include <Application.h>
+@@ -688,4 +691,13 @@
+     WebView::Application::insert_clipboard_item(move(item));
+ }
+ 
++// Picture-in-Picture (issue #56). The engine's PictureInPictureManager reaches this on the Core thread when a
++// page puts a video into Picture-in-Picture; the UI builds a floating, always-on-top Haiku window for the page
++// the engine created (UI/Haiku/PictureInPictureWindow.cpp). The manager owns the returned window.
++OwnPtr<WebView::PictureInPictureWindow> Application::create_picture_in_picture_window(WebView::WebContentPage& requesting_page, WebView::CanonicalTraversable& traversable, Gfx::IntSize video_size)
++{
++    VERIFY(is_core_thread());
++    return Ladybird::create_picture_in_picture_window(requesting_page.view(), traversable, video_size);
++}
++
+ }
+diff --git a/UI/Haiku/CMakeLists.txt b/UI/Haiku/CMakeLists.txt
+--- a/UI/Haiku/CMakeLists.txt
++++ b/UI/Haiku/CMakeLists.txt
+@@ -28,6 +28,7 @@
+     GeolocationProviderHaiku.cpp
+     KeyMapping.cpp
+     PageView.cpp
++    PictureInPictureWindow.cpp
+     PrintSupport.cpp
+     ProfilePrompt.cpp
+     Tab.cpp
+diff --git a/UI/Haiku/PictureInPictureWindow.h b/UI/Haiku/PictureInPictureWindow.h
+new file mode 100644
+--- /dev/null
++++ b/UI/Haiku/PictureInPictureWindow.h
+@@ -0,0 +1,20 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <AK/NonnullOwnPtr.h>
++#include <LibGfx/Size.h>
++#include <LibWebView/Forward.h>
++
++namespace Ladybird {
++
++// Factory the engine's PictureInPictureManager reaches through Application::create_picture_in_picture_window
++// (Application.cpp). It builds a floating, always-on-top Haiku window that shows the Picture-in-Picture page the
++// engine created for `owner_view`'s tab, sized to the video. Mirrors UI/Qt/PictureInPictureWindow.h's factory.
++NonnullOwnPtr<WebView::PictureInPictureWindow> create_picture_in_picture_window(WebView::ViewImplementation& owner_view, WebView::CanonicalTraversable& traversable, Gfx::IntSize video_size);
++
++}
+diff --git a/UI/Haiku/PictureInPictureWindow.cpp b/UI/Haiku/PictureInPictureWindow.cpp
+new file mode 100644
+--- /dev/null
++++ b/UI/Haiku/PictureInPictureWindow.cpp
+@@ -0,0 +1,282 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <AK/HashMap.h>
++#include <LibCompositing/PictureInPictureControls.h>
++#include <LibWebCommon/HTML/VisibilityState.h>
++#include <LibWebView/PictureInPictureWindow.h>
++#include <LibWebView/ViewImplementation.h>
++#include <UI/Haiku/Application.h>
++#include <UI/Haiku/PageView.h>
++#include <UI/Haiku/PictureInPictureWindow.h>
++#include <UI/Haiku/PresentSurface.h>
++#include <UI/Haiku/WebViewBridge.h>
++
++#include <Message.h>
++#include <Screen.h>
++#include <View.h>
++#include <Window.h>
++
++namespace Ladybird {
++
++// Window-thread -> Core-thread private messages. The window never touches a LibWebView object directly; it posts
++// its view id to the Core thread, which resolves the owning Core object from the registry below.
++static constexpr uint32 kMsgPipHide = 'ppHd';
++static constexpr uint32 kMsgPipDestroy = 'ppDs';
++static constexpr uint32 kMsgPipSetVideoSize = 'ppVs';
++
++class HaikuPictureInPictureWindow;
++
++// Resolved on the Core thread from the registry; defined after HaikuPictureInPictureWindow, declared here so the
++// window thread's posts (in PipWindow, defined first) can name them.
++HaikuPictureInPictureWindow* HaikuPictureInPictureWindow_find(u64 view_id);
++void HaikuPictureInPictureWindow_user_close(HaikuPictureInPictureWindow*);
++void HaikuPictureInPictureWindow_resize(HaikuPictureInPictureWindow*, Gfx::IntSize);
++
++// [C] A registry of the live Core-side windows, keyed by the view id of the page each one shows. Touched only on
++// the Core thread (the window thread reaches it exclusively through post_to_core), so it needs no lock.
++static HashMap<u64, HaikuPictureInPictureWindow*>& pip_windows()
++{
++    static HashMap<u64, HaikuPictureInPictureWindow*> s_windows;
++    return s_windows;
++}
++
++// [W] The floating, always-on-top Haiku window that shows a Picture-in-Picture page. It is its own looper thread
++// and only touches BViews; it reports a resize or a user close back to the Core thread by view id. B_FLOATING_ALL
++// keeps it above every window, including other applications', which is what "always on top" means here.
++class PipWindow final : public BWindow {
++public:
++    PipWindow(BRect frame, u64 view_id, NonnullRefPtr<PresentSurface> surface, Gfx::IntSize minimum, Gfx::IntSize maximum)
++        : BWindow(frame, "Picture-in-Picture", B_TITLED_WINDOW_LOOK, B_FLOATING_ALL_WINDOW_FEEL, B_NOT_ZOOMABLE | B_WILL_ACCEPT_FIRST_CLICK)
++        , m_view_id(view_id)
++    {
++        SetSizeLimits(minimum.width(), maximum.width(), minimum.height(), maximum.height());
++        // The page surface fills the window and tracks its size; PageView pushes the viewport to the view on attach
++        // and on every FrameResized, so the page (and its video) reflows to the window.
++        m_page_view = new PageView(view_id, view_id, move(surface));
++        m_page_view->SetResizingMode(B_FOLLOW_ALL_SIDES);
++        auto bounds = Bounds();
++        m_page_view->MoveTo(0, 0);
++        m_page_view->ResizeTo(bounds.Width(), bounds.Height());
++        AddChild(m_page_view);
++    }
++
++    // The user closed the window (title-bar close). The window stays alive -- the manager owns it and destroys it
++    // when the page has closed -- so hide now, tell the Core side, and veto the quit.
++    virtual bool QuitRequested() override
++    {
++        if (m_core_initiated)
++            return true;
++        if (!IsHidden())
++            Hide();
++        auto id = m_view_id;
++        Application::post_to_core([id] {
++            if (auto* window = HaikuPictureInPictureWindow_find(id))
++                HaikuPictureInPictureWindow_user_close(window);
++        });
++        return false;
++    }
++
++    virtual void FrameResized(float width, float height) override
++    {
++        BWindow::FrameResized(width, height);
++        Gfx::IntSize size { static_cast<int>(width) + 1, static_cast<int>(height) + 1 };
++        auto id = m_view_id;
++        Application::post_to_core([id, size] {
++            if (auto* window = HaikuPictureInPictureWindow_find(id))
++                HaikuPictureInPictureWindow_resize(window, size);
++        });
++    }
++
++    virtual void MessageReceived(BMessage* message) override
++    {
++        switch (message->what) {
++        case kMsgPipHide:
++            if (!IsHidden())
++                Hide();
++            return;
++        case kMsgPipSetVideoSize: {
++            int32 min_w = message->GetInt32("min_w", 0), min_h = message->GetInt32("min_h", 0);
++            int32 max_w = message->GetInt32("max_w", 0), max_h = message->GetInt32("max_h", 0);
++            int32 w = message->GetInt32("w", 0), h = message->GetInt32("h", 0);
++            SetSizeLimits(min_w, max_w, min_h, max_h);
++            if (w > 0 && h > 0)
++                ResizeTo(w - 1, h - 1);
++            return;
++        }
++        case kMsgPipDestroy:
++            m_core_initiated = true;
++            Quit(); // deletes the window and ends its looper; does not return
++            return;
++        default:
++            BWindow::MessageReceived(message);
++        }
++    }
++
++private:
++    u64 m_view_id { 0 };
++    bool m_core_initiated { false };
++    PageView* m_page_view { nullptr };
++};
++
++// [C] The engine-facing window object. It owns the WebViewBridge of the Picture-in-Picture page and talks to its
++// BWindow only through a BMessenger. The PictureInPictureManager owns this object and drives it: size()/handle()
++// for bookkeeping, hide()/set_video_size() as the page's video changes, and the on_resize/on_close/on_page_close
++// callbacks it installs after this is created.
++class HaikuPictureInPictureWindow final : public WebView::PictureInPictureWindow {
++public:
++    AK_ALLOC_WITH_KMALLOC;
++
++    HaikuPictureInPictureWindow(WebView::ViewImplementation& owner_view, WebView::CanonicalTraversable& traversable, Gfx::IntSize video_size)
++        : m_view(WebViewBridge::create(initial_view_size(video_size), owner_view.is_private(), traversable))
++        , m_video_size(video_size)
++        , m_owner_view_id(owner_view.view_id())
++    {
++        VERIFY(Application::is_core_thread());
++        m_view_id = m_view->view_id();
++        pip_windows().set(m_view_id, this);
++
++        // The base wires the view's on_close / crash to on_page_close, so the manager learns when the page is gone.
++        report_page_close_of(*m_view);
++
++        // The page is shown (not a background tab) so it paints and its video plays; its last frame scales to fill
++        // the window until the page relays out at a new size.
++        m_view->set_system_visibility_state(Web::HTML::VisibilityState::Visible);
++        m_view->set_scales_frames_to_fit(true);
++
++        // The engine draws the Back-to-tab and Close controls into the page frame on hover and reports a click here.
++        m_view->enable_picture_in_picture_controls();
++        auto owner_view_id = m_owner_view_id;
++        m_view->on_picture_in_picture_control_activated = [this, owner_view_id](Compositing::PictureInPictureControl control) {
++            switch (control) {
++            case Compositing::PictureInPictureControl::BackToTab:
++                if (auto owner = WebView::ViewImplementation::find_view_by_id(owner_view_id); owner.has_value() && owner->on_activate_tab)
++                    owner->on_activate_tab();
++                if (on_close)
++                    on_close(VideoKeepsPlaying::Yes);
++                break;
++            case Compositing::PictureInPictureControl::Close:
++                if (on_close)
++                    on_close(VideoKeepsPlaying::No);
++                break;
++            }
++        };
++
++        auto screen_size = main_screen_size();
++        m_size = initial_size(video_size, screen_size);
++
++        // Open in the bottom-right corner of the screen, a floating-video convention.
++        BScreen screen(B_MAIN_SCREEN_ID);
++        auto frame = screen.Frame();
++        constexpr int margin = 16;
++        int left = static_cast<int>(frame.right) - m_size.width() - margin;
++        int top = static_cast<int>(frame.bottom) - m_size.height() - margin;
++        BRect window_frame(left, top, left + m_size.width() - 1, top + m_size.height() - 1);
++
++        auto minimum = minimum_size(video_size);
++        auto maximum = maximum_size(video_size, screen_size);
++        auto* window = new PipWindow(window_frame, m_view_id, m_view->surface_ref(), minimum, maximum);
++        m_window = BMessenger(window);
++        window->Show();
++    }
++
++    virtual ~HaikuPictureInPictureWindow() override
++    {
++        VERIFY(Application::is_core_thread());
++        pip_windows().remove(m_view_id);
++        m_view->on_picture_in_picture_control_activated = nullptr;
++        // Tear the window down on its own thread; the shared surface is reference counted, so the window can finish
++        // detaching its PageView after m_view (destroyed just after this body) is gone.
++        if (m_window.IsValid())
++            m_window.SendMessage(kMsgPipDestroy);
++    }
++
++    virtual Gfx::IntSize size() const override { return m_size; }
++    virtual String handle() const override { return m_view->handle(); }
++
++    virtual void hide() override
++    {
++        if (m_window.IsValid())
++            m_window.SendMessage(kMsgPipHide);
++    }
++
++    virtual void set_video_size(Gfx::IntSize video_size) override
++    {
++        m_video_size = video_size;
++        auto screen_size = main_screen_size();
++        auto new_size = size_for_video_size(m_size, video_size, screen_size);
++        auto minimum = minimum_size(video_size);
++        auto maximum = maximum_size(video_size, screen_size);
++        m_size = new_size;
++
++        BMessage message(kMsgPipSetVideoSize);
++        message.AddInt32("min_w", minimum.width());
++        message.AddInt32("min_h", minimum.height());
++        message.AddInt32("max_w", maximum.width());
++        message.AddInt32("max_h", maximum.height());
++        message.AddInt32("w", new_size.width());
++        message.AddInt32("h", new_size.height());
++        if (m_window.IsValid())
++            m_window.SendMessage(&message);
++    }
++
++    // [C] Invoked from the window thread's posts, resolved through the registry.
++    void on_user_close()
++    {
++        if (on_close)
++            on_close(VideoKeepsPlaying::No);
++    }
++    void on_window_resize(Gfx::IntSize size)
++    {
++        m_size = size;
++        if (on_resize)
++            on_resize(size);
++    }
++
++    u64 view_id() const { return m_view_id; }
++
++private:
++    // The view starts at the video's size; its real viewport arrives from the window's PageView on attach.
++    static Gfx::IntSize initial_view_size(Gfx::IntSize video_size)
++    {
++        if (video_size.is_empty())
++            return { 480, 270 };
++        return video_size;
++    }
++
++    static Gfx::IntSize main_screen_size()
++    {
++        BScreen screen(B_MAIN_SCREEN_ID);
++        auto frame = screen.Frame();
++        return { frame.IntegerWidth() + 1, frame.IntegerHeight() + 1 };
++    }
++
++    NonnullOwnPtr<WebViewBridge> m_view;
++    BMessenger m_window;
++    Gfx::IntSize m_size;
++    Gfx::IntSize m_video_size;
++    u64 m_view_id { 0 };
++    u64 m_owner_view_id { 0 };
++};
++
++// Free helpers so PipWindow (defined first) can reach the Core object without a forward-declared member set.
++HaikuPictureInPictureWindow* HaikuPictureInPictureWindow_find(u64 view_id)
++{
++    VERIFY(Application::is_core_thread());
++    auto it = pip_windows().find(view_id);
++    if (it == pip_windows().end())
++        return nullptr;
++    return it->value;
++}
++void HaikuPictureInPictureWindow_user_close(HaikuPictureInPictureWindow* window) { window->on_user_close(); }
++void HaikuPictureInPictureWindow_resize(HaikuPictureInPictureWindow* window, Gfx::IntSize size) { window->on_window_resize(size); }
++
++NonnullOwnPtr<WebView::PictureInPictureWindow> create_picture_in_picture_window(WebView::ViewImplementation& owner_view, WebView::CanonicalTraversable& traversable, Gfx::IntSize video_size)
++{
++    return make<HaikuPictureInPictureWindow>(owner_view, traversable, video_size);
++}
++
++}
