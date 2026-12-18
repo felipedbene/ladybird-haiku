@@ -377,18 +377,29 @@ index 87a39a4f92..81fa5187ca 100644
  #include <UI/Haiku/Messages.h>
  #include <UI/Haiku/WebViewBridge.h>
  
-@@ -24,6 +25,9 @@
+@@ -23,6 +24,9 @@
+ #include <Screen.h>
  
  namespace Ladybird {
- 
++
 +// #622: shortest run of rows worth replaying as a blit instead of redrawing.
 +static constexpr int minimum_scroll_rows = 32;
-+
+ 
  static Gfx::Color to_gfx_color(rgb_color color)
  {
-     return Gfx::Color(color.red, color.green, color.blue, color.alpha);
-@@ -182,13 +186,57 @@ void WebViewBridge::present_front_bitmap()
+@@ -169,6 +173,7 @@
+ 
+     {
+         BAutolock locker(m_surface->lock);
++        bool buffer_reset = false;
+         if (!m_surface->bitmap || m_surface->size != size) {
+             delete m_surface->bitmap;
+             m_surface->bitmap = new BBitmap(BRect(0, 0, size.width() - 1, size.height() - 1), 0, B_RGB32);
+@@ -180,15 +185,66 @@
+             }
+             m_surface->size = size;
              m_present_needs_full_copy = true;
++            buffer_reset = true; // destination has no prior frame: memcmp has no valid reference
          }
  
 -        auto copy_rect = m_present_needs_full_copy ? Gfx::IntRect { {}, size } : m_pending_damage.intersected({ {}, size });
@@ -408,8 +419,14 @@ index 87a39a4f92..81fa5187ca 100644
 +        m_surface->scroll_pending = false;
 +        m_surface->damage_rect_count = 0;
 +
-+        if (m_present_needs_full_copy || !refine) {
-+            auto copy_rect = m_present_needs_full_copy ? Gfx::IntRect { {}, size } : m_pending_damage.intersected({ {}, size });
++        // #622: m_present_needs_full_copy (a background-color change, or the first frame) must not force a
++        // full-window copy+report on a valid same-size buffer: that defeated the refinement on the text path,
++        // where the compositor sets the flag and/or over-reports full-viewport damage on every edit (ON == OFF).
++        // copy_changed() below brings the BBitmap fully up to the new frame across the whole viewport, so the
++        // refinement yields the SAME complete, correct BBitmap a full copy would -- while reporting only the rows
++        // that actually changed. Only a just-(re)allocated buffer has no prior frame to memcmp against.
++        if (buffer_reset || !refine) {
++            auto copy_rect = (buffer_reset || m_present_needs_full_copy) ? Gfx::IntRect { {}, size } : m_pending_damage.intersected({ {}, size });
 +            auto row_bytes = static_cast<size_t>(copy_rect.width()) * 4;
 +            for (int y = copy_rect.top(); y < copy_rect.bottom(); ++y)
 +                __builtin_memcpy(destination + y * destination_pitch + copy_rect.left() * 4, source + static_cast<size_t>(y) * source_pitch + copy_rect.left() * 4, row_bytes);
