@@ -1,3 +1,43 @@
+diff --git a/Services/AudioServer/Sandbox.h b/Services/AudioServer/Sandbox.h
+index d10c9f3e55..169019f214 100644
+--- a/Services/AudioServer/Sandbox.h
++++ b/Services/AudioServer/Sandbox.h
+@@ -11,15 +11,34 @@
+ #include <AK/StringView.h>
+ #include <AudioServer/SandboxPolicy.h>
+ 
+-#if !defined(AK_OS_LINUX) && !defined(AK_OS_MACOS)
++#if !defined(AK_OS_LINUX) && !defined(AK_OS_MACOS) && !defined(AK_OS_HAIKU)
+ #    include <LibSandbox/Sandbox.h>
+ #endif
+ 
++#if defined(AK_OS_HAIKU)
++#    include <AK/Format.h>
++#endif
++
+ namespace AudioServer {
+ 
+ #if defined(AK_OS_LINUX) || defined(AK_OS_MACOS)
+ // Linux and macOS have a process confine itself, and each has the AudioServer reach things of its own.
+ [[nodiscard]] ErrorOr<void> apply_sandbox(StringView mach_server_name);
++#elif defined(AK_OS_HAIKU)
++// DeBeOS/Haiku has no process sandbox; the AudioServer runs unconfined. This is
++// the same recorded gap as the renderer sandbox (felipedbene/ladybird-haiku#45).
++// The explicit no-op keeps this service's sandbox entry point self-contained so
++// it does not depend on LibSandbox's generic enter()/sandbox_policy() being
++// linkable into the AudioServer target on Haiku, and makes the gap visible.
++[[nodiscard]] inline ErrorOr<void> apply_sandbox(StringView)
++{
++    static bool s_warned = false;
++    if (!s_warned) {
++        s_warned = true;
++        warnln("AudioServer: no sandbox is implemented on Haiku; the service runs unconfined (ladybird-haiku#45)");
++    }
++    return {};
++}
+ #else
+ [[nodiscard]] inline ErrorOr<void> apply_sandbox(StringView)
+ {
 diff --git a/Services/RendererSandbox.h b/Services/RendererSandbox.h
 index 90ad50266d..753e5abf7f 100644
 --- a/Services/RendererSandbox.h
@@ -41,6 +81,49 @@ index 90ad50266d..753e5abf7f 100644
 +    if (!s_warned) {
 +        s_warned = true;
 +        warnln("RendererSandbox: no sandbox is implemented on Haiku; the renderer runs unconfined (ladybird-haiku#45)");
++    }
++    return {};
++}
+ #else
+ [[nodiscard]] inline ErrorOr<void> apply_sandbox(StringView)
+ {
+diff --git a/Services/VideoDecoderServer/Sandbox.h b/Services/VideoDecoderServer/Sandbox.h
+index fe3a0f3507..89558c9ce5 100644
+--- a/Services/VideoDecoderServer/Sandbox.h
++++ b/Services/VideoDecoderServer/Sandbox.h
+@@ -11,10 +11,14 @@
+ #include <AK/StringView.h>
+ #include <VideoDecoderServer/SandboxPolicy.h>
+ 
+-#if !defined(AK_OS_LINUX) && !defined(AK_OS_MACOS)
++#if !defined(AK_OS_LINUX) && !defined(AK_OS_MACOS) && !defined(AK_OS_HAIKU)
+ #    include <LibSandbox/Sandbox.h>
+ #endif
+ 
++#if defined(AK_OS_HAIKU)
++#    include <AK/Format.h>
++#endif
++
+ namespace VideoDecoderServer {
+ 
+ #if defined(AK_OS_LINUX)
+@@ -26,6 +30,22 @@ namespace VideoDecoderServer {
+ #if defined(AK_OS_LINUX) || defined(AK_OS_MACOS)
+ // Linux and macOS have a process confine itself, and each has the VideoDecoderServer reach things of its own.
+ [[nodiscard]] ErrorOr<void> apply_sandbox(StringView mach_server_name);
++#elif defined(AK_OS_HAIKU)
++// DeBeOS/Haiku has no process sandbox; the VideoDecoderServer runs unconfined.
++// Same recorded gap as the renderer sandbox (felipedbene/ladybird-haiku#45).
++// restrict_filesystem() is Linux-only and its one caller in main.cpp is already
++// guarded by #if defined(AK_OS_LINUX), so no Haiku counterpart is needed. The
++// explicit no-op keeps this service's sandbox entry point self-contained and
++// makes the gap visible.
++[[nodiscard]] inline ErrorOr<void> apply_sandbox(StringView)
++{
++    static bool s_warned = false;
++    if (!s_warned) {
++        s_warned = true;
++        warnln("VideoDecoderServer: no sandbox is implemented on Haiku; the service runs unconfined (ladybird-haiku#45)");
 +    }
 +    return {};
 +}
