@@ -108,13 +108,29 @@ assert_traps "wasm-oob-read"   "$WORK/oob.wasm"
 assert_traps "wasm-div-s-zero" "$WORK/div0.wasm"
 
 # -- JS JIT smoke test ----------------------------------------------------
-# A hot loop forces tier-up. The JIT is on by default; LIBJS_JIT=off keeps the
-# bytecode interpreter. Both must finish, not crash, and agree on the answer.
+# A hot loop runs to a known 32-bit result. With the JIT compiled in
+# (ENABLE_JS_JIT=ON) the default run tiers the hot function up to native
+# aarch64; LIBJS_JIT=off forces the bytecode interpreter. Both must finish, not
+# crash, and produce the same correct answer -- so this one script validates
+# the JIT end-to-end on a JIT build and the interpreter on a JIT-off build
+# (the shipped headless config), without the check needing to know which it is.
+#
+#   f(64) = sum_{i=0}^{63}(i*3+7) = 3*2016 + 7*64 = 6496
+#   acc   = 6496 * 200000 = 1299200000  (fits int32, so (...|0) keeps it)
+EXPECT=1299200000
 cat > "$WORK/hot.js" <<'JS'
 function f(n){var s=0;for(var i=0;i<n;i++){s=(s+i*3+7)|0;}return s|0;}
 var acc=0;for(var k=0;k<200000;k++){acc=(acc+f(64))|0;}
 print(acc|0);
 JS
+
+# js colorizes its output with ANSI escapes; strip them (ESC then the "[...m"
+# remnant) before reading the number, else the escape's own digits merge into
+# the result. Then take the last all-numeric line (the print() output).
+js_result() {
+	printf '%s' "$1" | tr -d '\033' | sed 's/\[[0-9;]*m//g' \
+		| grep -E '^-?[0-9]+$' | tail -1
+}
 
 set +e
 on_out="$("$JS" "$WORK/hot.js" 2>&1)";  on_rc=$?
@@ -122,19 +138,19 @@ off_out="$(LIBJS_JIT=off "$JS" "$WORK/hot.js" 2>&1)"; off_rc=$?
 set -e
 
 if [ "$on_rc" -ne 0 ]; then
-	echo "FAIL [js-jit-smoke]: js (JIT on) exited $on_rc" >&2
+	echo "FAIL [js-jit-smoke]: js (JIT default) exited $on_rc (crash)" >&2
 	printf '%s\n' "$on_out" >&2; exit 1
 fi
 if [ "$off_rc" -ne 0 ]; then
-	echo "FAIL [js-jit-smoke]: js (JIT off) exited $off_rc" >&2
+	echo "FAIL [js-jit-smoke]: js (LIBJS_JIT=off) exited $off_rc (crash)" >&2
 	printf '%s\n' "$off_out" >&2; exit 1
 fi
-on_val="$(printf '%s' "$on_out"  | tail -1 | tr -dc '0-9-')"
-off_val="$(printf '%s' "$off_out" | tail -1 | tr -dc '0-9-')"
-if [ -z "$on_val" ] || [ "$on_val" != "$off_val" ]; then
-	echo "FAIL [js-jit-smoke]: JIT-on result '$on_val' != JIT-off result '$off_val'" >&2
+on_val="$(js_result "$on_out")"
+off_val="$(js_result "$off_out")"
+if [ "$on_val" != "$EXPECT" ] || [ "$off_val" != "$EXPECT" ]; then
+	echo "FAIL [js-jit-smoke]: wrong result (expected $EXPECT; JIT-default '$on_val', JIT-off '$off_val')" >&2
 	exit 1
 fi
-echo "PASS [js-jit-smoke]: JIT on and off agree ($on_val)"
+echo "PASS [js-jit-smoke]: JIT-default and LIBJS_JIT=off both return $EXPECT"
 
 echo "check-wasm-jit: all checks passed"
