@@ -445,8 +445,11 @@ phase_build() {
 	# helper dependency; name it explicitly too so a failure to produce it is
 	# caught here rather than silently dropped from the package.
 	ninja -j"$JOBS" ladybird WebContent WebDriver WebRTCClient headless-shot
-	test -x bin/Ladybird \
-		|| { echo "bin/Ladybird not produced" >&2; return 1; }
+	# 2026.51.1: upstream create_ladybird_bundle() names the chrome binary after
+	# the target -- `ladybird` (lowercase) -- on Haiku; earlier pins produced
+	# `Ladybird`. Accept the lowercase output (what this pin actually links).
+	test -x bin/ladybird -o -x bin/Ladybird \
+		|| { echo "bin/ladybird (chrome) not produced" >&2; return 1; }
 	test -x bin/headless-shot \
 		|| { echo "bin/headless-shot not produced -- build-package.sh will refuse" >&2; return 1; }
 	# ladybird-webrtc is a helper, so it is written to libexec once the UI build
