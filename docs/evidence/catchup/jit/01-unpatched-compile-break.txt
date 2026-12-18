@@ -1,0 +1,28 @@
+### host: Haiku ip-10-129-14-206.us-east-2.comp R1~beta6+development hrev59996 Dec 15 2026 14:46:16 arm64 arm64 Haiku
+### rustc: rustc 1.101.0-nightly (e9bbadf68 2026-10-12)
+### tail of unpatched build (the compile break):
+1188 |         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+     |          ^^^^^^^^^^^^
+     |
+help: replace the use of the deprecated method
+     |
+1188 -         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+1188 +         .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+     |
+
+warning: `ak` (lib) generated 2 warnings (run `cargo fix --lib -p ak` to apply 2 suggestions)
+   Compiling libwasm_engine v0.1.0 (/boot/home/lb/Libraries/LibWasm/Engine)
+   Compiling libjs_runtime_macros v0.1.0 (/boot/home/lb/Libraries/LibJS/Rust/macros)
+   Compiling libwasm_module v0.1.0 (/boot/home/lb/Libraries/LibWasm/Module)
+   Compiling fARM64 v0.0.2
+   Compiling libwasm_jit v0.1.0 (/boot/home/lb/Libraries/LibWasm/JIT)
+   Compiling rustc-demangle v0.1.28
+error[E0425]: cannot find function `instruction_pointer` in this scope
+   --> Libraries/LibWasm/Engine/src/runtime/interpreter.rs:238:22
+    |
+238 |             let pc = instruction_pointer(context);
+    |                      ^^^^^^^^^^^^^^^^^^^ not found in this scope
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `libwasm_engine` (lib) due to 1 previous error
+BUILD_RC=101 SENTINEL_DONE
