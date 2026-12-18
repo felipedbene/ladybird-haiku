@@ -440,11 +440,19 @@ phase_corelink() {
 phase_build() {
 	take_cargo_lock || return 1
 	cd "/boot/home/lb/$BUILDDIR"
-	ninja -j"$JOBS" ladybird WebContent WebDriver headless-shot
+	# WebRTCClient is back in ladybird_helper_processes at 2026.51.1
+	# (ladybird-webrtc-haiku.patch, #69/#84), so `ninja ladybird` builds it as a
+	# helper dependency; name it explicitly too so a failure to produce it is
+	# caught here rather than silently dropped from the package.
+	ninja -j"$JOBS" ladybird WebContent WebDriver WebRTCClient headless-shot
 	test -x bin/Ladybird \
 		|| { echo "bin/Ladybird not produced" >&2; return 1; }
 	test -x bin/headless-shot \
 		|| { echo "bin/headless-shot not produced -- build-package.sh will refuse" >&2; return 1; }
+	# ladybird-webrtc is a helper, so it is written to libexec once the UI build
+	# relocates helpers there (it may also appear in bin on a helper-only build).
+	test -x libexec/ladybird-webrtc -o -x bin/ladybird-webrtc \
+		|| { echo "ladybird-webrtc (WebRTCClient) not produced" >&2; return 1; }
 }
 
 # Bundle the Mozilla pdf.js viewer into the resource tree. The engine renders
