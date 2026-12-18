@@ -14,6 +14,7 @@ cmake -G Ninja -B build-wave2 -S . \
   -DCMAKE_BUILD_TYPE=Release \
   -DENABLE_LTO_FOR_RELEASE=OFF \
   -DENABLE_QT_UI=OFF \
+  -DENABLE_JS_JIT=ON \
   -DBUILD_TESTING=OFF \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DCMAKE_PREFIX_PATH=/boot/home/lbdeps \
