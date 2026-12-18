@@ -73,7 +73,12 @@ VERSION="${LADYBIRD_PKG_VERSION:-2026.51.1}"
 # Revision 9: new application icon (#40): a BeOS-era beige plastic tile with a
 # red ladybug over a grey wireframe globe, drawn to stay legible at 16x16,
 # replacing the faint upstream badge.
-REVISION=1
+# 2026.51.1-2 (catchup): the #622 release-gate fixes on the 2026.51.1 paint path
+# (ladybird-622.patch) -- the refinement now engages on the text path (#88,
+# ~424 KB -> ~1 KB per keystroke) and the scroll blit band is extended to the
+# full shift overlap (option b), cutting scroll traffic from ~615 KB to ~397 KB
+# per notch. Same payload layout as -1. Supersedes 2026.51.1-1 and 0~git...-9.
+REVISION="${LADYBIRD_PKG_REVISION:-2}"
 PKG="ladybird-${VERSION}-${REVISION}-arm64.hpkg"
 R="$OUT/pkgroot"
 P="$R/apps/Ladybird"
