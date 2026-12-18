@@ -304,6 +304,21 @@ phase_pc() {
 		      "$PREFIX"/lib/pkgconfig/libavutil-ladybird.pc \
 		      "$PREFIX"/lib/pkgconfig/libavformat-ladybird.pc \
 		      "$PREFIX"/lib/pkgconfig/libswresample-ladybird.pc
+		# Also drop the from-source ffmpeg7 libraries and headers a previous
+		# `ffmpeg` phase staged into lbdeps. lbdeps sits ahead of /boot/system on
+		# the CMake library and include search paths, so find_library resolves
+		# PkgConfig::AVCODEC to $PREFIX/lib/libavcodec.so (ffmpeg7, SONAME 61)
+		# even though the .pc above now points at ffmpeg9 -- the browser would
+		# link ffmpeg7 and derive-requires would record `ffmpeg7`. Remove them so
+		# ffmpeg9 (/boot/system) resolves for both the link and the headers.
+		rm -f "$PREFIX"/lib/libavcodec.so* "$PREFIX"/lib/libavutil.so* \
+		      "$PREFIX"/lib/libswresample.so* "$PREFIX"/lib/libavformat.so* \
+		      "$PREFIX"/lib/libavdevice.so* "$PREFIX"/lib/libavfilter.so* \
+		      "$PREFIX"/lib/libswscale.so* "$PREFIX"/lib/libpostproc.so* 2>/dev/null || true
+		rm -rf "$PREFIX"/include/libavcodec "$PREFIX"/include/libavutil \
+		       "$PREFIX"/include/libswresample "$PREFIX"/include/libavformat \
+		       "$PREFIX"/include/libavdevice "$PREFIX"/include/libavfilter \
+		       "$PREFIX"/include/libswscale "$PREFIX"/include/libpostproc 2>/dev/null || true
 	fi
 
 	pkg-config --exists libavcodec-ladybird \
