@@ -1,18 +1,13 @@
 diff --git a/UI/Haiku/Application.h b/UI/Haiku/Application.h
-index d5cbb17..1c2e5d2 100644
 --- a/UI/Haiku/Application.h
 +++ b/UI/Haiku/Application.h
-@@ -78,6 +78,20 @@ public:
+@@ -83,6 +83,16 @@
  
      void open_file(URL::URL const&);
  
 +    // WebExtensions chrome (issue #51). The engine runtime (m_extension_registry + the Rust web_extensions crate
 +    // in liblagom-webview) already builds and runs; these are the entry points a BrowserWindow hands to
 +    // post_to_core() for the user's install / click / manage actions, so they must run on the Core thread [C].
-+    // extension_install_from_file begins the signed-.xpi install flow (unsigned is refused by the engine unless
-+    // the user opted in); extension_answer_install / extension_answer_permission answer the engine's prompts;
-+    // extension_button_clicked opens the clicked extension's browser-action popup; extension_open_options opens an
-+    // extension's options page in a new tab; open_extensions_manager opens the engine's about:extensions page.
 +    void extension_install_from_file(ByteString path);
 +    void extension_answer_install(u64 request_id, bool accepted);
 +    void extension_answer_permission(u64 request_id, bool accepted);
@@ -23,16 +18,13 @@ index d5cbb17..1c2e5d2 100644
      // [C] The UI now owns the bookmark/session/favicon stores (upstream 2026.51.1 moved them out of
      // WebView::Application into the UI; see UI/Qt/Application). create_stores() builds them once, after
      // WebView::Application::initialize() has resolved profile().paths(), and must run before the first window.
-@@ -153,6 +167,19 @@ private:
+@@ -168,6 +178,16 @@
      // (Also satisfies WebView::AutocompleteHost's pure virtual of the same signature.)
      virtual void resolve_external_url_handler(URL::URL const&, WebView::ExternalURLHandlerCallback) const override;
  
-+    // WebExtensions chrome (issue #51). WebView::Application calls these on the Core thread when an extension
-+    // install needs confirmation, a notice should be shown, the user asked to pick a packed extension, or the set
-+    // of loaded extensions changed. Each turns the engine request into a Haiku dialog or a toolbar rebuild and
-+    // reaches a window only through its BMessenger (via WindowModel::send_to_window), per the threading contract
-+    // above. The implementations live in UI/Haiku/ExtensionSupport.cpp. broadcast_extension_toolbar pushes the
-+    // current browser-action set to one window (or all) so ExtensionToolbar can rebuild its buttons.
++    // WebExtensions chrome (issue #51). WebView::Application calls these on the Core thread; each turns an engine
++    // request into a Haiku dialog or a toolbar rebuild and reaches a window only through WindowModel::send_to_window.
++    // Implementations live in UI/Haiku/ExtensionSupport.cpp.
 +    virtual void extensions_did_change() override;
 +    virtual void show_extension_install_prompt(WebView::ExtensionInstallPrompt const&) override;
 +    virtual void show_extension_permission_prompt(WebView::ExtensionPermissionPrompt const&) override;
@@ -43,8 +35,57 @@ index d5cbb17..1c2e5d2 100644
      // ^WebView::AutocompleteHost: the omnibox (Tab::query_autocomplete) fuses local history/bookmark matches with
      // the search engine's remote suggestions. Remote fetch is not wired on Haiku yet, so it completes empty and the
      // omnibox falls back to local suggestions (tracked for #7).
+diff --git a/UI/Haiku/CMakeLists.txt b/UI/Haiku/CMakeLists.txt
+--- a/UI/Haiku/CMakeLists.txt
++++ b/UI/Haiku/CMakeLists.txt
+@@ -17,6 +17,8 @@
+     ConsoleWindow.cpp
+     CrashOverlay.cpp
+     DownloadManager.cpp
++    ExtensionSupport.cpp
++    ExtensionToolbar.cpp
+     DownloadsWindow.cpp
+     HubConnection.cpp
+     LoadProgressView.cpp
+diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
+--- a/UI/Haiku/BrowserWindow.h
++++ b/UI/Haiku/BrowserWindow.h
+@@ -33,6 +33,7 @@
+ class BookmarksBar;
+ class ConsoleWindow;
+ class CrashOverlay;
++class ExtensionToolbar;
+ class FindBar;
+ class LoadProgressView;
+ class PageView;
+@@ -95,6 +96,14 @@
+     // message: show_permission_prompt raises the allow/block BAlert, show_site_settings the security-button panel.
+     void show_permission_prompt(BMessage* message);
+     void show_site_settings(BMessage* message);
++
++    // WebExtensions chrome (issue #51). handle_extension_install_prompt / handle_extension_permission_prompt raise a
++    // BAlert and post the user's answer back to the Core thread; handle_extension_notice shows an informational
++    // BAlert; open_extension_install_panel raises the "Install Extension from File..." BFilePanel (signed .xpi).
++    void handle_extension_install_prompt(BMessage* message);
++    void handle_extension_permission_prompt(BMessage* message);
++    void handle_extension_notice(BMessage* message);
++    void open_extension_install_panel();
+     // The WebAuthn passkey ceremony prompt (issue #52), created on first use and reused for the window's life. Each
+     // Core -> window passkey message is forwarded to it; its answers return here as kMsgPasskey*Closed and are posted
+     // to the Core thread.
+@@ -164,6 +173,11 @@
+     BCardLayout* m_pages { nullptr };
+     BView* m_chrome { nullptr };   // tab strip + toolbar; hidden as a unit while a page is fullscreen
+     FindBar* m_find_bar { nullptr }; // find-in-page strip below the toolbar; hidden unless a find is active
++    // The WebExtensions toolbar strip (issue #51): one button per loaded browser-action extension, rebuilt from a
++    // kMsgExtListChanged the Core thread sends. Empty (and hidden) until an extension with a toolbar action loads.
++    ExtensionToolbar* m_extension_toolbar { nullptr };
++    // The file panel for "Install Extension from File...". One per window; owns itself between opens.
++    BFilePanel* m_extension_install_panel { nullptr };
+     bool m_fullscreen { false };
+     BRect m_restore_frame;                              // window frame saved on enter, restored on exit
+     window_look m_restore_look { B_DOCUMENT_WINDOW_LOOK }; // decorator saved on enter, restored on exit
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
-index 36d61b6..632b39e 100644
 --- a/UI/Haiku/BrowserWindow.cpp
 +++ b/UI/Haiku/BrowserWindow.cpp
 @@ -17,6 +17,8 @@
@@ -56,7 +97,7 @@ index 36d61b6..632b39e 100644
  #include <UI/Haiku/Dialogs.h>
  #include <UI/Haiku/FindBar.h>
  #include <UI/Haiku/LoadProgressView.h>
-@@ -277,12 +279,16 @@ BrowserWindow::BrowserWindow(BRect frame, u64 model_id, bool is_private)
+@@ -278,12 +280,16 @@
          badge->SetExplicitMaxSize(BSize(badge->PreferredSize().width, B_SIZE_UNSET));
          toolbar.Add(badge);
      }
@@ -73,28 +114,28 @@ index 36d61b6..632b39e 100644
          .End()
          .Add(m_progress)
          .Add(m_bookmarks_bar);
-@@ -375,6 +381,13 @@ void BrowserWindow::build_menu_bar()
+@@ -375,6 +381,13 @@
+     go_menu->AddSeparatorItem();
      add(go_menu, "Site Information", kMsgCmdSiteInfo);
      m_menu_bar->AddItem(go_menu);
- 
++
 +    // WebExtensions (issue #51). "Manage Extensions" opens the engine's about:extensions page; "Install Extension
 +    // from File" raises a file panel for a packed, signed .xpi (unsigned is refused by the engine unless opted in).
 +    auto* extensions_menu = new BMenu("Extensions");
 +    add(extensions_menu, "Manage Extensions", kMsgExtMenuManage);
 +    add(extensions_menu, "Install Extension from File" B_UTF8_ELLIPSIS, kMsgExtMenuInstall);
 +    m_menu_bar->AddItem(extensions_menu);
-+
+ 
      auto* help_menu = new BMenu("Help");
      add(help_menu, "About Ladybird", kMsgCmdAbout);
-     m_menu_bar->AddItem(help_menu);
-@@ -723,6 +736,76 @@ void BrowserWindow::show_permission_prompt(BMessage* message)
-     post_to_tab(tab_id, [request_id, outcome](Tab& tab) { tab.permission_prompt_closed(request_id, static_cast<u8>(outcome)); });
- }
+@@ -736,6 +749,70 @@
+     }
  
-+// WebExtensions install confirmation (issue #51). The engine asks, through Application::show_extension_install_prompt
-+// on the Core thread, whether to install an extension and the permissions it wants; this window shows the request as
-+// a blocking BAlert and relays Add/Cancel back to the Core thread, which calls answer_extension_install. Modelled on
-+// show_permission_prompt above.
+     post_to_tab(tab_id, [request_id, outcome](Tab& tab) { tab.permission_prompt_closed(request_id, static_cast<u8>(outcome)); });
++}
++
++// WebExtensions install confirmation (issue #51). Modelled on show_permission_prompt above: a blocking BAlert whose
++// Add/Cancel is relayed to the Core thread, which calls answer_extension_install.
 +void BrowserWindow::handle_extension_install_prompt(BMessage* message)
 +{
 +    u64 request_id = message->GetUInt64("request", 0);
@@ -117,9 +158,7 @@ index 36d61b6..632b39e 100644
 +    Application::post_to_core([request_id, accepted] { Application::the().extension_answer_install(request_id, accepted); });
 +}
 +
-+// WebExtensions optional-permission confirmation (issue #51). The engine asks, through
-+// Application::show_extension_permission_prompt, whether a loaded extension may take an optional permission; the
-+// answer is relayed to answer_extension_permission_prompt.
++// WebExtensions optional-permission confirmation (issue #51).
 +void BrowserWindow::handle_extension_permission_prompt(BMessage* message)
 +{
 +    u64 request_id = message->GetUInt64("request", 0);
@@ -133,8 +172,7 @@ index 36d61b6..632b39e 100644
 +    Application::post_to_core([request_id, accepted] { Application::the().extension_answer_permission(request_id, accepted); });
 +}
 +
-+// WebExtensions notice (issue #51). The engine reports the outcome of an install or change through
-+// Application::show_extension_notice; the window shows it as an informational BAlert. Decides nothing.
++// WebExtensions notice (issue #51). Informational only.
 +void BrowserWindow::handle_extension_notice(BMessage* message)
 +{
 +    BString title = message->GetString("title", "Extensions");
@@ -143,9 +181,8 @@ index 36d61b6..632b39e 100644
 +    alert->Go();
 +}
 +
-+// "Install Extension from File…" (issue #51). Raises a file panel for a packed extension; on OK the panel replies
-+// with kMsgExtInstallPicked, which resolves the ref to a path and begins the engine install flow. One panel per
-+// window: an open one is simply brought to the front.
++// "Install Extension from File..." (issue #51). Raises a file panel for a packed extension; on OK the panel replies
++// with kMsgExtInstallPicked. One panel per window.
 +void BrowserWindow::open_extension_install_panel()
 +{
 +    if (m_extension_install_panel != nullptr) {
@@ -159,18 +196,15 @@ index 36d61b6..632b39e 100644
 +        B_FILE_NODE, false, new BMessage(kMsgExtInstallPicked));
 +    m_extension_install_panel->Window()->SetTitle("Install Extension");
 +    m_extension_install_panel->Show();
-+}
-+
+ }
+ 
  // The site-info/settings panel off the security button (issue #53). The window supplies the address and connection
- // from its own per-tab cache; the current tab supplied the persisted permission decisions in the message. Each
- // permission is a submenu of Ask / Allow / Block with the current choice marked; a selection, or the reset item, is
-@@ -1463,6 +1546,70 @@ void BrowserWindow::MessageReceived(BMessage* message)
+@@ -1478,6 +1555,67 @@
      case kMsgShowContextMenu:
          show_context_menu(*message);
          return;
 +
 +    // ---- WebExtensions chrome (issue #51) ----
-+    // From the Core thread (Application's extension overrides):
 +    case kMsgExtListChanged:
 +        if (m_extension_toolbar != nullptr)
 +            m_extension_toolbar->apply_list(*message);
@@ -187,7 +221,6 @@ index 36d61b6..632b39e 100644
 +    case kMsgExtNotice:
 +        handle_extension_notice(message);
 +        return;
-+    // Window-internal (toolbar buttons, menu items, the install file panel):
 +    case kMsgExtButtonClicked: {
 +        ByteString id = message->GetString("id", "");
 +        if (!id.is_empty())
@@ -207,7 +240,6 @@ index 36d61b6..632b39e 100644
 +        open_extension_install_panel();
 +        return;
 +    case kMsgExtInstallPicked: {
-+        // The install file panel's OK reply: resolve the chosen .xpi to a path and begin the engine install flow.
 +        entry_ref ref;
 +        if (message->FindRef("refs", &ref) == B_OK) {
 +            BEntry entry(&ref, true);
@@ -235,61 +267,8 @@ index 36d61b6..632b39e 100644
      case kMsgShowTabMenu:
          show_tab_context_menu(*message);
          return;
-diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
-index 2c2f816..8e60f7b 100644
---- a/UI/Haiku/BrowserWindow.h
-+++ b/UI/Haiku/BrowserWindow.h
-@@ -33,6 +33,7 @@ namespace Ladybird {
- class BookmarksBar;
- class ConsoleWindow;
- class CrashOverlay;
-+class ExtensionToolbar;
- class FindBar;
- class LoadProgressView;
- class PageView;
-@@ -94,6 +95,14 @@ private:
-     // message: show_permission_prompt raises the allow/block BAlert, show_site_settings the security-button panel.
-     void show_permission_prompt(BMessage* message);
-     void show_site_settings(BMessage* message);
-+
-+    // WebExtensions chrome (issue #51). handle_extension_install_prompt / handle_extension_permission_prompt raise a
-+    // BAlert and post the user's answer back to the Core thread; handle_extension_notice shows an informational
-+    // BAlert; open_extension_install_panel raises the "Install Extension from File…" BFilePanel (signed .xpi).
-+    void handle_extension_install_prompt(BMessage* message);
-+    void handle_extension_permission_prompt(BMessage* message);
-+    void handle_extension_notice(BMessage* message);
-+    void open_extension_install_panel();
-     void focus_and_restore_location();
-     void location_text_edited();
-     void show_suggestions(BMessage const&);
-@@ -159,6 +168,11 @@ private:
-     BCardLayout* m_pages { nullptr };
-     BView* m_chrome { nullptr };   // tab strip + toolbar; hidden as a unit while a page is fullscreen
-     FindBar* m_find_bar { nullptr }; // find-in-page strip below the toolbar; hidden unless a find is active
-+    // The WebExtensions toolbar strip (issue #51): one button per loaded browser-action extension, rebuilt from a
-+    // kMsgExtListChanged the Core thread sends. Empty (and hidden) until an extension with a toolbar action loads.
-+    ExtensionToolbar* m_extension_toolbar { nullptr };
-+    // The file panel for "Install Extension from File…". One per window; owns itself between opens.
-+    BFilePanel* m_extension_install_panel { nullptr };
-     bool m_fullscreen { false };
-     BRect m_restore_frame;                              // window frame saved on enter, restored on exit
-     window_look m_restore_look { B_DOCUMENT_WINDOW_LOOK }; // decorator saved on enter, restored on exit
-diff --git a/UI/Haiku/CMakeLists.txt b/UI/Haiku/CMakeLists.txt
-index 98369fd..b21ecbd 100644
---- a/UI/Haiku/CMakeLists.txt
-+++ b/UI/Haiku/CMakeLists.txt
-@@ -16,6 +16,8 @@ target_sources(ladybird PRIVATE
-     ConsoleWindow.cpp
-     CrashOverlay.cpp
-     DownloadManager.cpp
-+    ExtensionSupport.cpp
-+    ExtensionToolbar.cpp
-     DownloadsWindow.cpp
-     HubConnection.cpp
-     LoadProgressView.cpp
 diff --git a/UI/Haiku/ExtensionMessages.h b/UI/Haiku/ExtensionMessages.h
 new file mode 100644
-index 0000000..813c8e7
 --- /dev/null
 +++ b/UI/Haiku/ExtensionMessages.h
 @@ -0,0 +1,46 @@
@@ -341,7 +320,6 @@ index 0000000..813c8e7
 +}
 diff --git a/UI/Haiku/ExtensionToolbar.h b/UI/Haiku/ExtensionToolbar.h
 new file mode 100644
-index 0000000..d15c949
 --- /dev/null
 +++ b/UI/Haiku/ExtensionToolbar.h
 @@ -0,0 +1,37 @@
@@ -384,7 +362,6 @@ index 0000000..d15c949
 +}
 diff --git a/UI/Haiku/ExtensionToolbar.cpp b/UI/Haiku/ExtensionToolbar.cpp
 new file mode 100644
-index 0000000..20d4f37
 --- /dev/null
 +++ b/UI/Haiku/ExtensionToolbar.cpp
 @@ -0,0 +1,121 @@
@@ -511,7 +488,6 @@ index 0000000..20d4f37
 +}
 diff --git a/UI/Haiku/ExtensionSupport.cpp b/UI/Haiku/ExtensionSupport.cpp
 new file mode 100644
-index 0000000..4278a48
 --- /dev/null
 +++ b/UI/Haiku/ExtensionSupport.cpp
 @@ -0,0 +1,227 @@
