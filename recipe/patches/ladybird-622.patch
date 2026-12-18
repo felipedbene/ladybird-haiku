@@ -366,7 +366,7 @@ index c5a21e5739..0d1bdf6bef 100644
      BCursor* pending_cursor { nullptr };        // handed from [C] to [W]
  
 diff --git a/UI/Haiku/WebViewBridge.cpp b/UI/Haiku/WebViewBridge.cpp
-index 87a39a4f92..d864b17dd6 100644
+index 87a39a4f92..81fa5187ca 100644
 --- a/UI/Haiku/WebViewBridge.cpp
 +++ b/UI/Haiku/WebViewBridge.cpp
 @@ -15,6 +15,7 @@
@@ -387,7 +387,7 @@ index 87a39a4f92..d864b17dd6 100644
  static Gfx::Color to_gfx_color(rgb_color color)
  {
      return Gfx::Color(color.red, color.green, color.blue, color.alpha);
-@@ -182,13 +186,53 @@ void WebViewBridge::present_front_bitmap()
+@@ -182,13 +186,57 @@ void WebViewBridge::present_front_bitmap()
              m_present_needs_full_copy = true;
          }
  
@@ -422,11 +422,15 @@ index 87a39a4f92..d864b17dd6 100644
 +            if (m_scroll_scratch.size() < static_cast<size_t>(2 * h))
 +                m_scroll_scratch.resize(2 * h);
 +            auto shift = DR::find_vertical_shift(destination, destination_pitch, source, source_pitch, w, h, m_scroll_scratch.data(), minimum_scroll_rows);
-+            // Copies every differing pixel into destination; band rows are copied but reported via the blit instead.
-+            DR::copy_changed(destination, destination_pitch, source, source_pitch, DR::Rect { 0, 0, w, h }, shift.top, shift.bottom);
++            // residual_rects compares what the window currently shows (the OLD pixels still in `destination`) against
++            // the new `source`, modelling the post-blit screen. It MUST run before copy_changed overwrites those old
++            // pixels -- otherwise it compares new-against-new, reports nothing, and the rows a blit does not fix are
++            // left stale on screen (scroll ghosting).
 +            DR::Rect rects[PresentSurface::max_damage_rects];
 +            long area = 0;
 +            int const count = DR::residual_rects(destination, destination_pitch, source, source_pitch, w, h, shift.dy, shift.top, shift.bottom, rects, PresentSurface::max_damage_rects, &area);
++            // Now bring destination up to the new frame; band rows are copied but reported via the blit instead.
++            DR::copy_changed(destination, destination_pitch, source, source_pitch, DR::Rect { 0, 0, w, h }, shift.top, shift.bottom);
 +            if (shift.is_valid()) {
 +                m_surface->scroll_pending = true;
 +                m_surface->scroll_dy = shift.dy;
