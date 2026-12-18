@@ -1,0 +1,22 @@
+Warning: Permanently added '[127.0.0.1]:2242' (ED25519) to the list of known hosts.
+## WebRTCClient build (box i-0f2cb8e0a041652f1, Haiku arm64, 2026.51.1)
+
+### ninja tail
+RECONFIG_OK
+[1/3] Building Rust crate webrtcclient_service
+[2/3] Building CXX object Services/WebRTCClient/CMakeFiles/WebRTCClient.dir/main.cpp.o
+[3/3] Linking CXX executable libexec/ladybird-webrtc
+WEBRTC_BUILD_DONE rc=0
+ls: cannot access 'bin/ladybird-webrtc': No such file or directory
+
+### binary
+libexec/ladybird-webrtc: ELF 64-bit LSB shared object, ARM aarch64, version 1 (SYSV), dynamically linked, BuildID[sha1]=cefb666462466289254a7d897604c63bf7e8ac89, with debug_info, not stripped
+-rwxr-xr-x 1 baron root 23082712 Dec 18 17:41 libexec/ladybird-webrtc
+
+### service --help (starts, rc=0)
+Usage:
+	./libexec/ladybird-webrtc [--crash-report-fd fd] [--mach-server-name mach_server_name] [--wait-for-debugger] [--disable-sandbox] [--disable-network]
+
+Options:
+	--help	Display help message and exit
+	--version	Print version
