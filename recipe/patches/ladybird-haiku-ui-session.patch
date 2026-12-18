@@ -1,8 +1,8 @@
 diff --git a/UI/Haiku/Application.cpp b/UI/Haiku/Application.cpp
-index 18bb830..c08036c 100644
+index 18bb830..ac2672c 100644
 --- a/UI/Haiku/Application.cpp
 +++ b/UI/Haiku/Application.cpp
-@@ -8,9 +8,11 @@
+@@ -8,6 +8,7 @@
  #include <LibCore/Process.h>
  #include <LibCore/System.h>
  #include <AK/LexicalPath.h>
@@ -10,11 +10,7 @@ index 18bb830..c08036c 100644
  #include <LibWebView/AutocompleteService.h>
  #include <LibWebView/BrowsingSession.h>
  #include <LibWebView/FaviconStore.h>
-+#include <LibWebView/TabDiscarder.h>
- #include <LibWebView/FileDownloader.h>
- #include <LibWebView/Profile.h>
- #include <LibWebView/ProcessManager.h>
-@@ -137,19 +139,76 @@ ErrorOr<void> Application::create_stores()
+@@ -137,19 +138,77 @@ ErrorOr<void> Application::create_stores()
      // WebView::Application::initialize() has already resolved profile().paths() and created settings() (it still
      // does both without a Hub at the tag -- Libraries/LibWebView/Application.cpp create_profile()/m_settings).
      //
@@ -48,10 +44,11 @@ index 18bb830..c08036c 100644
 +        m_session_store = persistent_session_store.release_value();
 +    }
 +
-+    // Tab discarding under memory pressure (#55). Constructing it registers the singleton and starts its check
-+    // timer. It only acts on views that support discarding; the Haiku view does not yet (cross-group request to
-+    // wg:chrome), so this is inert until that lands, but the plumbing (hidden-tab hook in WindowModel) is in place.
-+    m_tab_discarder = make<WebView::TabDiscarder>();
++    // Tab discarding under memory pressure (#55) is owned by the base WebView::Application, which constructs the
++    // single WebView::TabDiscarder in launch_services() (except in headless/WebDriver mode). The Haiku chrome only
++    // feeds it: WindowModel::activate_tab calls TabDiscarder::did_hide_a_tab() when a tab becomes hidden. The actual
++    // page teardown additionally needs the view to report supports_discarding() (WebViewBridge override, cross-group
++    // request to wg:chrome); until then the discarder runs harmlessly inert.
 +
 +    // Autocomplete history/bookmark index for the omnibox (AutocompleteHost). In-memory for now (no history dir);
 +    // remote suggestions are not fetched yet (see fetch_remote_suggestions).
@@ -109,10 +106,10 @@ index 18bb830..c08036c 100644
      if (m_windows.is_empty()) {
          begin_shutdown();
 diff --git a/UI/Haiku/Application.h b/UI/Haiku/Application.h
-index a79a001..2584da9 100644
+index a79a001..353e180 100644
 --- a/UI/Haiku/Application.h
 +++ b/UI/Haiku/Application.h
-@@ -18,11 +18,20 @@
+@@ -18,11 +18,16 @@
  #include <LibWebView/ExternalURLHandler.h>
  #include <LibWebView/FaviconStore.h>
  #include <LibWebView/Forward.h>
@@ -126,14 +123,10 @@ index a79a001..2584da9 100644
 +class Database;
 +}
 +
-+namespace WebView {
-+class TabDiscarder;
-+}
-+
  namespace Ladybird {
  
  class DownloadManager;
-@@ -82,6 +91,9 @@ public:
+@@ -82,6 +87,9 @@ public:
      // WebView::Application into the UI; see UI/Qt/Application). create_stores() builds them once, after
      // WebView::Application::initialize() has resolved profile().paths(), and must run before the first window.
      ErrorOr<void> create_stores();
@@ -143,7 +136,7 @@ index a79a001..2584da9 100644
      static BookmarkStore& bookmark_store() { return *static_cast<Application&>(the()).m_bookmark_store; }
      // The windows and tabs each kind of window keeps for the next run (private windows keep nothing).
      static SessionStore& session_store(WebView::IsPrivate);
-@@ -162,16 +174,22 @@ private:
+@@ -162,14 +170,16 @@ private:
      sem_id m_be_application_ready { -1 };
      status_t m_be_application_status { B_NO_INIT };
  
@@ -163,13 +156,7 @@ index a79a001..2584da9 100644
 +    RefPtr<Database::Database> m_session_database;
      OwnPtr<SessionStore> m_session_store;
      OwnPtr<SessionStore> m_private_session_store;
-+    // Tab discarding (#55): watches for memory pressure and discards hidden tabs. The actual page teardown needs
-+    // the view to support discarding (WebViewBridge override, cross-group request to wg:chrome); until then this
-+    // runs harmlessly inert.
-+    OwnPtr<WebView::TabDiscarder> m_tab_discarder;
  
-     OwnPtr<DownloadManager> m_download_manager;
-     HashMap<u64, NonnullOwnPtr<WindowModel>> m_windows;
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 index 798956e..113dc72 100644
 --- a/UI/Haiku/Tab.cpp
