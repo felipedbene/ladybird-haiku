@@ -13,8 +13,16 @@ Box: i-0f2cb8e0a041652f1 (lbcu-webrtc-1, c9g.8xlarge, us-east-2), from warm AMI 
   added to the `pub mod ifaddrs` cfg list (the only cfg change needed; `ifaddrs.rs`
   generic branch and `net::if_` already handle Haiku).
 
+## Done (cont.)
+- `recipe/patches/ladybird-webrtc-haiku.patch` created: re-adds WebRTCClient to the
+  helper set, adds `[patch.crates-io] nix = { path = "vendor/nix-0.26.4" }` and the
+  vendor exclude, and drops the vendored nix crate into the lb tree at
+  `vendor/nix-0.26.4/`. Wired into `OPTIONAL_PATCHES` right after
+  `ladybird-net-haiku.patch`. `git apply --check` passes on the post-earlier-patch tree.
+- Built the WebRTCClient service on the box: `bin/.../libexec/ladybird-webrtc` links
+  (rc=0, zero errors) and starts (`--help`, rc=0). The nix ifaddrs cfg + a Haiku-scoped
+  `allow(dead_code, unused_imports)` were the only crate-stack changes needed; no further
+  Haiku breaks in webrtc-util / webrtc / str0m / the rest of the stack. See `build.txt`.
+
 ## Next
-- Wire the vendored nix via `[patch.crates-io]` and re-add WebRTCClient to the
-  helper set in a new `recipe/patches/ladybird-webrtc-haiku.patch`.
-- Build WebRTCClient on the box; fix further Haiku breaks in the WebRTC crate stack.
-- Prove a data-channel loopback connects on the box.
+- Prove a data-channel loopback (two RTCPeerConnections in one page) connects on the box.

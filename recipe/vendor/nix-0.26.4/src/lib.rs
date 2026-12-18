@@ -46,6 +46,10 @@
 #![cfg_attr(test, deny(warnings))]
 #![recursion_limit = "500"]
 #![deny(unused)]
+// Haiku: enabling the net/ifaddrs path on Haiku leaves some sockopt helper
+// structs (GetOsString/SetOsString) and imports unused, which #![deny(unused)]
+// would otherwise reject. Scope the relaxation to Haiku only (DeBeOS ladybird-haiku #69).
+#![cfg_attr(target_os = "haiku", allow(dead_code, unused_imports))]
 #![allow(unused_macros)]
 #![cfg_attr(not(feature = "default"), allow(unused_imports))]
 #![deny(unstable_features)]
