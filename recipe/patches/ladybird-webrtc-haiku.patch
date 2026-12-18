@@ -1,15 +1,3 @@
-diff --git a/Meta/CMake/ladybird_helper_processes.cmake b/Meta/CMake/ladybird_helper_processes.cmake
-index 440e7fa4bec..92de8d1e99a 100644
---- a/Meta/CMake/ladybird_helper_processes.cmake
-+++ b/Meta/CMake/ladybird_helper_processes.cmake
-@@ -8,6 +8,7 @@ set(ladybird_helper_processes
-     SystemProbe
-     VideoDecoderServer
-     WebContent
-+    WebRTCClient
- )
- 
- # Kills the helpers when the Browser is gone, which the kernel cannot do on macOS.
 diff --git a/Cargo.toml b/Cargo.toml
 index 52b7fbd893a..abd112ae438 100644
 --- a/Cargo.toml
