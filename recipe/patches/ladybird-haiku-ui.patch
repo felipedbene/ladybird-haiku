@@ -20,10 +20,10 @@ index c44818c7df..b8763fab11 100644
      message(FATAL_ERROR "UI Framework selection must declare a ladybird target")
 diff --git a/UI/Haiku/Application.cpp b/UI/Haiku/Application.cpp
 new file mode 100644
-index 0000000000..18bb83085d
+index 0000000000..c2cb3532b9
 --- /dev/null
 +++ b/UI/Haiku/Application.cpp
-@@ -0,0 +1,691 @@
+@@ -0,0 +1,680 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -85,19 +85,8 @@ index 0000000000..18bb83085d
 +    // WebView::Application::initialize(), and a second launch is routed by BrowserProcess, not by the roster.
 +    virtual void ArgvReceived(int32, char**) override { }
 +
-+    // The geolocation permission BAlert (GeolocationProviderHaiku) replies here. The answer is handed to the
-+    // Core thread, where the provider owns the pending request and invokes the page's success/error callback.
 +    virtual void MessageReceived(BMessage* message) override
 +    {
-+        if (message->what == kMsgGeolocationClosed) {
-+            auto id = message->GetUInt64("dialog", 0);
-+            auto allowed = message->GetInt32("which", 0) == 1;
-+            Application::post_to_core([id, allowed] {
-+                if (GeolocationProviderHaiku::s_instance != nullptr)
-+                    GeolocationProviderHaiku::s_instance->resolve(id, allowed);
-+            });
-+            return;
-+        }
 +        BApplication::MessageReceived(message);
 +    }
 +
@@ -907,10 +896,10 @@ index 0000000000..a79a00168b
 +}
 diff --git a/UI/Haiku/BookmarkStore.cpp b/UI/Haiku/BookmarkStore.cpp
 new file mode 100644
-index 0000000000..6613b145db
+index 0000000000..c4db98cd80
 --- /dev/null
 +++ b/UI/Haiku/BookmarkStore.cpp
-@@ -0,0 +1,652 @@
+@@ -0,0 +1,663 @@
 +/*
 + * Copyright (c) 2026, Tim Flynn <trflynn89@ladybird.org>
 + *
@@ -926,7 +915,9 @@ index 0000000000..6613b145db
 +#include <LibCore/File.h>
 +#include <LibFileSystem/FileSystem.h>
 +#include <LibURL/Parser.h>
++#include <LibWebView/Application.h>
 +#include <LibWebView/FaviconStore.h>
++#include <LibWebView/Settings.h>
 +#include <LibWebView/URL.h>
 +#include <LibWebView/Utilities.h>
 +#include <UI/Haiku/BookmarkStore.h>
@@ -1106,6 +1097,15 @@ index 0000000000..6613b145db
 +        store.m_items = create_default_bookmarks();
 +        store.read_missing_favicons();
 +        store.persist_bookmarks();
++        // Default the bookmarks bar to visible on a fresh profile (revision 7 behaviour, with the three default
++        // bookmarks above). Upstream's ShowBookmarksBar default flipped to Never at 2026.51.1, which hid the bar
++        // on first launch. A later user toggle persists to the settings file and is honoured; this only seeds the
++        // first-run default, keyed off the same fresh-profile signal that seeds the default bookmarks.
++        auto appearance = WebView::Application::settings().appearance();
++        if (appearance.show_bookmarks_bar == WebView::ShowBookmarksBar::Never) {
++            appearance.show_bookmarks_bar = WebView::ShowBookmarksBar::Always;
++            WebView::Application::settings().set_appearance(appearance);
++        }
 +        return store;
 +    }
 +
@@ -2521,10 +2521,10 @@ index 0000000000..6b6bb51de8
 +}
 diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
 new file mode 100644
-index 0000000000..e4b2994616
+index 0000000000..4d7173d936
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.cpp
-@@ -0,0 +1,1974 @@
+@@ -0,0 +1,1992 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -3120,8 +3120,7 @@ index 0000000000..e4b2994616
 +    // while it keeps focus (apply_current_tab_state() leaves a focused field alone; measured: a tab opened from a
 +    // second launch otherwise kept the previous tab's "about:newtab").
 +    if (location_focused) {
-+        m_location->SetText(it->value.url.characters());
-+        m_last_location_text = m_location->Text();
++        set_location_field_text(it->value.url);
 +        m_location->TextView()->SelectAll();
 +    }
 +    if (activate_window)
@@ -3131,15 +3130,27 @@ index 0000000000..e4b2994616
 +    reset_console_to_current_tab();
 +}
 +
++// A chrome-driven rewrite of the location field. Guards the modification signal so it is not mistaken for a user
++// edit, records the baseline text, and clears the "user is editing" flag: this write defines a fresh baseline.
++void BrowserWindow::set_location_field_text(ByteString const& url)
++{
++    m_suppress_location_signal = true;
++    m_location->SetText(url.characters());
++    m_suppress_location_signal = false;
++    m_last_location_text = m_location->Text();
++    m_location_user_editing = false;
++}
++
 +void BrowserWindow::set_location_text(ByteString const& url)
 +{
-+    // Never overwrite what the user is typing: a focused field is replaced only while it still holds exactly what
-+    // this window last put there (so a URL that arrives after Command+T or a tab switch still shows up).
-+    if (m_location->TextView()->IsFocus() && m_last_location_text != m_location->Text())
++    // Never overwrite what the user is typing, but a programmatic load must still refresh the shown URL. Skip only
++    // while the user is actively editing a focused field -- not merely because the field holds focus. The old
++    // IsFocus()-only guard suppressed the first update whenever the field had focus at load time (the new-tab page
++    // focuses it), which is why a loaded URL never replaced about:blank.
++    if (m_location->TextView()->IsFocus() && m_location_user_editing)
 +        return;
 +    bool select = m_location->TextView()->IsFocus();
-+    m_location->SetText(url.characters());
-+    m_last_location_text = m_location->Text();
++    set_location_field_text(url);
 +    if (select)
 +        m_location->TextView()->SelectAll();
 +}
@@ -3183,14 +3194,15 @@ index 0000000000..e4b2994616
 +void BrowserWindow::focus_and_restore_location()
 +{
 +    if (m_current_tab_id.has_value()) {
-+        if (auto it = m_tabs.find(*m_current_tab_id); it != m_tabs.end()) {
-+            m_location->SetText(it->value.url.characters());
-+            m_last_location_text = m_location->Text();
-+        }
++        if (auto it = m_tabs.find(*m_current_tab_id); it != m_tabs.end())
++            set_location_field_text(it->value.url);
 +    }
 +    close_suggestions();
 +    m_location->MakeFocus(true);
 +    m_location->TextView()->SelectAll();
++    // Command+L opens the field for the user to type a new address; protect it from a programmatic refresh until
++    // the next chrome-driven set (navigation or tab switch) establishes a fresh baseline.
++    m_location_user_editing = true;
 +    update_security_indicator();
 +}
 +
@@ -3259,11 +3271,17 @@ index 0000000000..e4b2994616
 +
 +void BrowserWindow::location_text_edited()
 +{
++    // A programmatic SetText() can emit the modification message on some Haiku builds; ignore it so only genuine
++    // user input marks the field as being edited.
++    if (m_suppress_location_signal)
++        return;
 +    update_security_indicator();
 +    if (!m_location->TextView()->IsFocus()) {
 +        close_suggestions();
 +        return;
 +    }
++    // Genuine user edit of the focused field: protect it from programmatic refreshes until the next chrome set.
++    m_location_user_editing = true;
 +    ByteString text = m_location->Text();
 +    auto input = String::from_utf8(StringView { text.characters(), text.length() });
 +    if (input.is_error())
@@ -4501,10 +4519,10 @@ index 0000000000..e4b2994616
 +}
 diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
 new file mode 100644
-index 0000000000..97dbab5023
+index 0000000000..708b2c1119
 --- /dev/null
 +++ b/UI/Haiku/BrowserWindow.h
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,193 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -4594,6 +4612,8 @@ index 0000000000..97dbab5023
 +    void add_tab(BMessage const&);
 +    void remove_tab(u64 tab_id);
 +    void activate_tab(u64 tab_id, bool activate_window);
++    // Rewrites the location field as a chrome-driven set (guards the modification signal, resets the edit flag).
++    void set_location_field_text(ByteString const&);
 +    void apply_current_tab_state();
 +    void set_location_text(ByteString const&);
 +    void update_security_indicator();
@@ -4655,6 +4675,8 @@ index 0000000000..97dbab5023
 +    BStringView* m_zoom_indicator { nullptr };
 +    BTextControl* m_location { nullptr };
 +    BString m_last_location_text; // what set_location_text() last put in the field; anything else is the user's
++    bool m_location_user_editing { false };        // true while the user is actively editing the focused field
++    bool m_suppress_location_signal { false };     // set while the chrome programmatically rewrites the field
 +    SecurityButton* m_security_button { nullptr }; // scheme indicator at the left of the location field
 +    LoadProgressView* m_progress { nullptr };      // indeterminate load line under the toolbar
 +    SuggestionWindow* m_suggestions { nullptr };   // omnibox dropdown (own looper); created lazily
@@ -5174,10 +5196,10 @@ index 0000000000..a67e17af86
 +}
 diff --git a/UI/Haiku/Dialogs.cpp b/UI/Haiku/Dialogs.cpp
 new file mode 100644
-index 0000000000..3b65d4bcc6
+index 0000000000..b1a3b103a5
 --- /dev/null
 +++ b/UI/Haiku/Dialogs.cpp
-@@ -0,0 +1,363 @@
+@@ -0,0 +1,350 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -5237,21 +5259,8 @@ index 0000000000..3b65d4bcc6
 +    return panel;
 +}
 +
-+// A site's request to use the Geolocation API. Allow/Deny, default Deny so an ignored prompt never leaks a
-+// position. Asynchronous like the other panels: it replies kMsgGeolocationClosed (BAlert adds "which": 0 = Deny,
-+// 1 = Allow) and deletes itself. Returns a messenger to the panel so an abandoned request can take it down.
-+BMessenger show_geolocation(BMessenger target, u64 tab_id, u64 dialog_id, char const* origin, char const* message)
-+{
-+    (void)origin;
-+    auto* alert = new BAlert("Location Request", message, "Deny", "Allow", nullptr, B_WIDTH_AS_USUAL, B_IDEA_ALERT);
-+    alert->SetShortcut(0, B_ESCAPE); // Escape dismisses to Deny
-+    BMessage reply(kMsgGeolocationClosed);
-+    reply.AddUInt64("tab", tab_id);
-+    reply.AddUInt64("dialog", dialog_id);
-+    BMessenger panel(alert);
-+    alert->Go(new BInvoker(new BMessage(reply), target));
-+    return panel;
-+}
++// Geolocation no longer has its own chrome prompt: consent flows through the engine's PermissionManager (see
++// GeolocationProviderHaiku), so show_geolocation was removed.
 +
 +namespace {
 +
@@ -5543,10 +5552,10 @@ index 0000000000..3b65d4bcc6
 +}
 diff --git a/UI/Haiku/Dialogs.h b/UI/Haiku/Dialogs.h
 new file mode 100644
-index 0000000000..37c91f19a4
+index 0000000000..47ab19cd70
 --- /dev/null
 +++ b/UI/Haiku/Dialogs.h
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,38 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -5571,7 +5580,6 @@ index 0000000000..37c91f19a4
 +// ever blocks a looper waiting for the user. Each returns a messenger to the panel so it can be taken down early.
 +BMessenger show_alert(BMessenger target, u64 tab_id, u64 dialog_id, char const* origin, char const* message);
 +BMessenger show_confirm(BMessenger target, u64 tab_id, u64 dialog_id, char const* origin, char const* message);
-+BMessenger show_geolocation(BMessenger target, u64 tab_id, u64 dialog_id, char const* origin, char const* message);
 +BMessenger show_prompt(BMessenger target, u64 tab_id, u64 dialog_id, char const* origin, char const* message, char const* default_text);
 +BMessenger show_color_picker(BMessenger target, u64 tab_id, u64 picker_id, uint8 r, uint8 g, uint8 b);
 +void show_quit_confirmation(BMessenger target, char const* reason);
@@ -6409,10 +6417,10 @@ index 0000000000..d15579f7de
 +}
 diff --git a/UI/Haiku/GeolocationProviderHaiku.cpp b/UI/Haiku/GeolocationProviderHaiku.cpp
 new file mode 100644
-index 0000000000..b0bcbad05e
+index 0000000000..0208be2e68
 --- /dev/null
 +++ b/UI/Haiku/GeolocationProviderHaiku.cpp
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,82 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -6420,91 +6428,60 @@ index 0000000000..b0bcbad05e
 + */
 +
 +#include <UI/Haiku/Application.h>
-+#include <UI/Haiku/Dialogs.h>
 +#include <UI/Haiku/GeolocationProviderHaiku.h>
 +
-+#include <Application.h>
-+
 +namespace Ladybird {
-+
-+GeolocationProviderHaiku* GeolocationProviderHaiku::s_instance = nullptr;
 +
 +ErrorOr<NonnullOwnPtr<GeolocationProviderHaiku>> GeolocationProviderHaiku::create()
 +{
 +    return adopt_own(*new GeolocationProviderHaiku);
 +}
 +
-+GeolocationProviderHaiku::GeolocationProviderHaiku()
-+{
-+    s_instance = this;
-+}
-+
-+GeolocationProviderHaiku::~GeolocationProviderHaiku()
-+{
-+    if (s_instance == this)
-+        s_instance = nullptr;
-+}
-+
-+// Put an allow/deny prompt on screen and remember the request until the user answers. The BAlert replies to the
-+// BApplication (be_app), which routes the answer back here on the Core thread via resolve().
-+u64 GeolocationProviderHaiku::begin_prompt(SuccessCallback on_success, ErrorCallback on_error)
++// Position-only provider. Consent is handled by the engine's PermissionManager -- the Haiku chrome wires it in
++// Tab::install_view_callbacks (on_request_permission), so this provider no longer shows its own allow/deny BAlert.
++// By the time the engine calls us the site is already permitted; Haiku has no system location sensor, so every
++// request resolves to POSITION_UNAVAILABLE. (The engine's native-provider success path discards provider
++// coordinates today anyway -- LibWeb Geolocation acquire_position_from_page FIXME.) The callback is delivered on
++// the Core thread, where WebView drives the provider.
++u64 GeolocationProviderHaiku::report_unavailable(ErrorCallback on_error)
 +{
 +    VERIFY(Application::is_core_thread());
 +    auto id = m_next_id++;
-+    auto panel = show_geolocation(BMessenger(be_app), 0, id, "", "A site wants to use your location.");
-+    m_requests.set(id, Request { move(on_success), move(on_error), panel });
++    m_pending.set(id, move(on_error));
++    Application::post_to_core([this, id] { resolve_unavailable(id); });
 +    return id;
 +}
 +
-+ErrorOr<GeolocationProviderHaiku::RequestId, Core::GeolocationError> GeolocationProviderHaiku::request_current_position(SuccessCallback on_success, ErrorCallback on_error)
++ErrorOr<GeolocationProviderHaiku::RequestId, Core::GeolocationError> GeolocationProviderHaiku::request_current_position(SuccessCallback, ErrorCallback on_error)
 +{
-+    return begin_prompt(move(on_success), move(on_error));
++    return report_unavailable(move(on_error));
 +}
 +
-+ErrorOr<GeolocationProviderHaiku::WatchId, Core::GeolocationError> GeolocationProviderHaiku::start_watching_position(SuccessCallback on_success, ErrorCallback on_error)
++ErrorOr<GeolocationProviderHaiku::WatchId, Core::GeolocationError> GeolocationProviderHaiku::start_watching_position(SuccessCallback, ErrorCallback on_error)
 +{
-+    // Haiku serves no position updates, so a watch resolves once from the prompt and then holds; stop_watching_position
-+    // takes any still-open prompt down.
-+    return begin_prompt(move(on_success), move(on_error));
++    // Haiku serves no position updates: a watch resolves once as unavailable and then holds.
++    return report_unavailable(move(on_error));
 +}
 +
 +void GeolocationProviderHaiku::cancel_current_position_request(RequestId id)
 +{
-+    dismiss(id);
++    m_pending.remove(id);
 +}
 +
 +void GeolocationProviderHaiku::stop_watching_position(WatchId id)
 +{
-+    dismiss(id);
++    m_pending.remove(id);
 +}
 +
-+// The page withdrew the request: forget it and take any open prompt down. No callback is invoked -- nothing is waiting.
-+void GeolocationProviderHaiku::dismiss(u64 id)
++// Runs on the Core thread. The request may have been cancelled between the post and here, in which case nothing
++// is pending and there is no callback to invoke.
++void GeolocationProviderHaiku::resolve_unavailable(u64 id)
 +{
 +    VERIFY(Application::is_core_thread());
-+    auto request = m_requests.take(id);
-+    if (!request.has_value())
++    auto on_error = m_pending.take(id);
++    if (!on_error.has_value())
 +        return;
-+    if (request->panel.IsValid())
-+        request->panel.SendMessage(B_QUIT_REQUESTED);
-+}
-+
-+void GeolocationProviderHaiku::resolve(u64 id, bool allowed)
-+{
-+    VERIFY(Application::is_core_thread());
-+    auto request = m_requests.take(id);
-+    if (!request.has_value())
-+        return;
-+
-+    if (!allowed) {
-+        request->on_error(Core::GeolocationError { Core::GeolocationError::Type::PermissionDenied, "The user denied permission to use your location"_string });
-+        return;
-+    }
-+
-+    // Permission granted. Haiku has no location sensor, and the engine's native-provider success path discards the
-+    // coordinates a provider returns (LibWeb Geolocation.cpp acquire_position_from_page, upstream FIXME), so there is
-+    // no real position to deliver -- report it cleanly rather than inventing one.
-+    request->on_error(Core::GeolocationError { Core::GeolocationError::Type::PositionUnavailable, "No location source is available on this system"_string });
++    on_error.value()(Core::GeolocationError { Core::GeolocationError::Type::PositionUnavailable, "No location source is available on this system"_string });
 +}
 +
 +static ErrorOr<NonnullOwnPtr<Core::GeolocationProvider>> create_geolocation_provider_haiku()
@@ -6514,8 +6491,9 @@ index 0000000000..b0bcbad05e
 +
 +static bool is_haiku_geolocation_available()
 +{
-+    // There is no sensor, but the native consent prompt makes geolocation usable, so the feature is offered rather than
-+    // hidden. Without this, WebView::Settings forces geolocation off and every request is denied unseen.
++    // Report available so WebView::Settings can offer geolocation at all (Settings gates the feature on
++    // Core::GeolocationProvider::is_available()); PermissionManager gates each site and the provider then answers
++    // POSITION_UNAVAILABLE, rather than denying every request unseen.
 +    return true;
 +}
 +
@@ -6527,10 +6505,10 @@ index 0000000000..b0bcbad05e
 +}
 diff --git a/UI/Haiku/GeolocationProviderHaiku.h b/UI/Haiku/GeolocationProviderHaiku.h
 new file mode 100644
-index 0000000000..f75875c77a
+index 0000000000..b8d03d1eef
 --- /dev/null
 +++ b/UI/Haiku/GeolocationProviderHaiku.h
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,45 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -6543,49 +6521,33 @@ index 0000000000..f75875c77a
 +#include <AK/NonnullOwnPtr.h>
 +#include <LibCore/GeolocationProvider.h>
 +
-+#include <Messenger.h>
-+
 +namespace Ladybird {
 +
-+// Geolocation for the native Haiku chrome. Haiku has no system location service, so this provider does not read a
-+// sensor: it reports itself available (so WebView::Settings can enable geolocation at all -- Settings gates the
-+// feature on Core::GeolocationProvider::is_available()), gathers the user's consent through a native allow/deny
-+// BAlert, and then answers POSITION_UNAVAILABLE on allow (there is no location source) or PERMISSION_DENIED on deny.
-+// Mirrors the per-UI provider pattern of UI/Qt/GeolocationProviderQt.
++// Position-only geolocation for the native Haiku chrome. Consent is handled by the engine's PermissionManager (the
++// Haiku chrome wires it in Tab::install_view_callbacks via on_request_permission), so this provider does NOT show
++// its own allow/deny prompt. Haiku has no system location sensor, so it reports itself available -- WebView::Settings
++// gates the feature on Core::GeolocationProvider::is_available(), so returning false would deny every request unseen
++// -- and then answers POSITION_UNAVAILABLE for each permitted request. Mirrors the per-UI provider pattern of
++// UI/Qt/GeolocationProviderQt.
 +//
-+// Threading: request/cancel run on the Core thread (WebView::Application calls the provider there). The BAlert is
-+// asynchronous and replies to the BApplication, which hands the answer back to the Core thread through
-+// Application::post_to_core before resolve() invokes the stored callbacks.
++// Threading: request/cancel run on the Core thread (WebView drives the provider there). The error callback is
++// delivered asynchronously on the Core thread through Application::post_to_core.
 +class GeolocationProviderHaiku final : public Core::GeolocationProvider {
 +public:
 +    AK_ALLOC_WITH_KMALLOC;
 +
 +    static ErrorOr<NonnullOwnPtr<GeolocationProviderHaiku>> create();
-+    GeolocationProviderHaiku();
-+    virtual ~GeolocationProviderHaiku() override;
 +
 +    virtual ErrorOr<RequestId, Core::GeolocationError> request_current_position(SuccessCallback, ErrorCallback) override;
 +    virtual void cancel_current_position_request(RequestId) override;
 +    virtual ErrorOr<WatchId, Core::GeolocationError> start_watching_position(SuccessCallback, ErrorCallback) override;
 +    virtual void stop_watching_position(WatchId) override;
 +
-+    // The BApplication posts the prompt's answer here through Application::post_to_core, so it runs on the Core thread.
-+    void resolve(u64 id, bool allowed);
-+
-+    // Set to the live provider for the BApplication reply handler to reach; cleared on destruction.
-+    static GeolocationProviderHaiku* s_instance;
-+
 +private:
-+    struct Request {
-+        SuccessCallback on_success;
-+        ErrorCallback on_error;
-+        BMessenger panel; // the open BAlert, so a cancel can take it down
-+    };
++    u64 report_unavailable(ErrorCallback);
++    void resolve_unavailable(u64 id);
 +
-+    u64 begin_prompt(SuccessCallback, ErrorCallback);
-+    void dismiss(u64 id);
-+
-+    HashMap<u64, Request> m_requests;
++    HashMap<u64, ErrorCallback> m_pending;
 +    u64 m_next_id { 1 };
 +};
 +
@@ -7177,10 +7139,10 @@ index 0000000000..6b49b37cb9
 +}
 diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
 new file mode 100644
-index 0000000000..34bac63af3
+index 0000000000..fe1921237c
 --- /dev/null
 +++ b/UI/Haiku/Messages.h
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,146 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -7256,7 +7218,6 @@ index 0000000000..34bac63af3
 +    kMsgAlertClosed = four_cc('l', 'b', 'A', 'c'),    // "tab" u64, "dialog" u64
 +    kMsgConfirmClosed = four_cc('l', 'b', 'C', 'c'),  // "tab" u64, "dialog" u64, "which" int32 (BAlert button index)
 +    kMsgPromptClosed = four_cc('l', 'b', 'P', 'c'),   // "tab" u64, "dialog" u64, "accepted" bool, "text" string
-+    kMsgGeolocationClosed = four_cc('l', 'b', 'G', 'c'), // "tab" u64, "dialog" u64, "which" int32 (0 Deny, 1 Allow)
 +    kMsgQuitConfirmed = four_cc('l', 'b', 'Q', 'c'),  // "which" int32
 +    kMsgFilePicked = four_cc('l', 'b', 'F', 'p'),     // BFilePanel reply to [W]: "refs" entry_refs on OK (B_CANCEL on cancel)
 +    kMsgDismissFilePicker = four_cc('l', 'b', 'D', 'f'), // "tab" u64, "picker" u64: Core resolved the picker (tab closing)
@@ -13725,10 +13686,10 @@ index 0000000000..5ad596b624
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000000..798956e619
+index 0000000000..915f4eb9eb
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,1170 @@
+@@ -0,0 +1,1174 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -14396,7 +14357,11 @@ index 0000000000..798956e619
 +void Tab::publish_url()
 +{
 +    BMessage message(kMsgTabUrl);
-+    message.AddString("url", m_view->url().serialize(URL::ExcludeFragment::No).to_byte_string().characters());
++    // Use displayed_url(), not url(): on_url_change hands us exactly m_displayed_url, and during an in-flight
++    // navigation url() (active_document_url()) still returns the previous document (about:blank on a fresh tab),
++    // so reading it here left the location field stuck at about:blank. displayed_url() is what UI/Qt shows
++    // (UI/Qt/Tab.cpp set_url(view().displayed_url())) and tracks every navigation commit.
++    message.AddString("url", m_view->displayed_url().serialize(URL::ExcludeFragment::No).to_byte_string().characters());
 +    send(message);
 +}
 +
