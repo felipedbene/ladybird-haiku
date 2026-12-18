@@ -35,7 +35,11 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 B=${B:-/boot/home/lb/build-wave2}
 OUT=${OUT:-/boot/home/lbpkg}
 COMMIT=$(cut -c1-8 "$B/COMMIT")
-VERSION="0~git${COMMIT}"
+# 2026.51.1 is a tagged upstream release, so the package takes the upstream
+# version directly instead of the 0~git<commit> scheme used before a tag
+# existed. This also guarantees BPackageVersion ordering over the live
+# 0~git90998c5d-9 (major 2026 > 0), so `pkgman update` replaces it.
+VERSION="${LADYBIRD_PKG_VERSION:-2026.51.1}"
 # Revision 2: same payload as 1; libpng16 is now required through the
 # `libpng16_apng` capability instead of `libpng16 >= 1.6.53-2` (see step 7).
 # Revision 3: adds the native DeBeOS browser front end (UI/Haiku, binary
@@ -69,7 +73,7 @@ VERSION="0~git${COMMIT}"
 # Revision 9: new application icon (#40): a BeOS-era beige plastic tile with a
 # red ladybug over a grey wireframe globe, drawn to stay legible at 16x16,
 # replacing the faint upstream badge.
-REVISION=9
+REVISION=1
 PKG="ladybird-${VERSION}-${REVISION}-arm64.hpkg"
 R="$OUT/pkgroot"
 P="$R/apps/Ladybird"

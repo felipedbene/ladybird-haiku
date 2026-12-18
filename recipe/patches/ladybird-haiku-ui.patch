@@ -4721,7 +4721,7 @@ new file mode 100644
 index 0000000000..bff873df0e
 --- /dev/null
 +++ b/UI/Haiku/CMakeLists.txt
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,104 @@
 +# Native Haiku (DeBeOS) chrome for Ladybird.
 +#
 +# Threading model, which every file here follows (see Application.h):
@@ -4779,6 +4779,10 @@ index 0000000000..bff873df0e
 +# OUTPUT_NAME "Ladybird" (WebDriver launches a binary of that name,
 +# Services/WebDriver/main.cpp) and share/Lagom resources in the build tree.
 +create_ladybird_bundle(ladybird)
++# DeBeOS: at 2026.51.1 create_ladybird_bundle() leaves the Haiku output name as
++# the lowercase target name; WebDriver, the package, Ladybird.rsrc and Deskbar
++# all expect "Ladybird", so pin it explicitly.
++set_target_properties(ladybird PROPERTIES OUTPUT_NAME "Ladybird")
 +
 +# Application identity: signature, launch flags, version, supported types and
 +# the vector icon. rc and xres ship in the base image; mimeset is deliberately
