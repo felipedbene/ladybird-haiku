@@ -315,6 +315,7 @@ phase_configure() {
 		-DENABLE_LTO_FOR_RELEASE=OFF \
 		-DENABLE_QT_UI=OFF \
 		-DENABLE_HAIKU_UI="$HAIKU_UI" \
+		-DENABLE_JS_JIT=ON \
 		-DBUILD_TESTING=OFF \
 		-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
 		-DCMAKE_PREFIX_PATH=$PREFIX \
@@ -373,12 +374,16 @@ take_cargo_lock() {
 phase_corelink() {
 	take_cargo_lock || return 1
 	cd "/boot/home/lb/$BUILDDIR"
-	ninja -j"$JOBS" WebContent RequestServer ImageDecoder headless-shot
-	for t in WebContent RequestServer ImageDecoder headless-shot; do
+	# ninja TARGET names are the upstream service target names; their OUTPUT_NAMEs
+	# at 2026.51.1 are the ladybird-* binaries. Compositor (ladybird-gpu) is in the
+	# set: the headless render path (headless-shot) needs it, and it exercises the
+	# DeBeOS angle-shim's EGL 1.5 fence-sync decls (OpenGLContext.cpp).
+	ninja -j"$JOBS" WebContent RequestServer ImageDecoder Compositor headless-shot
+	for t in ladybird-render ladybird-net ladybird-image ladybird-gpu headless-shot; do
 		test -x "bin/$t" \
 			|| { echo "bin/$t not produced -- headless core did not link" >&2; return 1; }
 	done
-	echo "headless core linked: WebContent RequestServer ImageDecoder headless-shot"
+	echo "headless core linked: ladybird-render ladybird-net ladybird-image ladybird-gpu headless-shot"
 }
 
 # The full native-chrome build (wg:chrome, HAIKU_UI=ON). `ladybird` is the

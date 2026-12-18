@@ -81,17 +81,20 @@ mkdir -p "$P/bin" "$P/lib" "$P/share" "$R/bin" "$R/data/licenses" \
 # phase_lbpatch -- it is NOT an upstream target); the rest are the helper
 # processes the multi-process engine launches.
 #
-# At 2026.51.1 every service target carries a new OUTPUT_NAME (ladybird-*), so
-# the built files are ladybird-render / ladybird-gpu / ladybird-net /
-# ladybird-image / ladybird-driver (was WebContent / Compositor / RequestServer /
-# ImageDecoder / WebDriver). WebWorker folded into the renderer
-# (Services/WebContent/Worker/), and WasmCompiler / cranelift-compiler were
-# removed upstream (bc27e72565); none of those three is a binary at this pin.
-# ladybird-reaper (ProcessReaper) is Apple-only and is deliberately NOT listed.
-# The media and native-chrome services (ladybird-hub / ladybird-audio /
-# ladybird-camera / ladybird-video / ladybird-webrtc / ladybird-probe /
-# ladybird-media) ship only once wg:media (#46) and wg:chrome (#48) land; add
-# them to the loop then.
+# At 2026.51.1 every service target carries a new OUTPUT_NAME (ladybird-*):
+#   WebContent->ladybird-render  Compositor->ladybird-gpu  RequestServer->ladybird-net
+#   ImageDecoder->ladybird-image WebDriver->ladybird-driver Hub->ladybird-hub
+#   SystemProbe->ladybird-probe  AudioServer->ladybird-audio
+#   VideoDecoderServer->ladybird-video  MediaServer->ladybird-media
+#   CameraServer->ladybird-camera  WebRTCClient->ladybird-webrtc
+# WebWorker folded into the renderer (Services/WebContent/Worker/), and
+# WasmCompiler / cranelift-compiler were removed upstream (bc27e72565); none of
+# those three is a binary at this pin. ladybird-reaper (ProcessReaper) is
+# Apple-only and is deliberately NOT listed.
+#
+# Two groups: the always-built engine/core services (hard-fail if missing), and
+# the media/native-chrome services (#46/#48), copied when the build produced
+# them so a headless-only package does not fail on a service it never built.
 #
 # Once the UI is part of the build, UI/CMakeLists.txt moves the helpers to
 # $B/libexec (set_helper_process_properties); everything else stays in $B/bin.
@@ -102,8 +105,8 @@ mkdir -p "$P/bin" "$P/lib" "$P/share" "$R/bin" "$R/data/licenses" \
 # $B/bin after a UI rebuild writes fresh ones to $B/libexec, and packaging the
 # bin/ copy would ship stale helpers next to a new browser with nothing to
 # notice it. Remove the stale bin/ copies (or use a fresh build dir) instead.
-for b in Ladybird headless-shot \
-         ladybird-render ladybird-gpu ladybird-net ladybird-image ladybird-driver; do
+copy_one() {
+    b=$1; required=$2
     if [ -f "$B/bin/$b" ] && [ -f "$B/libexec/$b" ]; then
         echo "stale duplicate: $b is in both $B/bin and $B/libexec" >&2
         exit 1
@@ -112,8 +115,23 @@ for b in Ladybird headless-shot \
     for d in "$B/libexec" "$B/bin"; do
         if [ -f "$d/$b" ]; then src="$d/$b"; break; fi
     done
-    [ -n "$src" ] || { echo "missing binary: $b (looked in $B/libexec and $B/bin)" >&2; exit 1; }
+    if [ -z "$src" ]; then
+        if [ "$required" = required ]; then
+            echo "missing binary: $b (looked in $B/libexec and $B/bin)" >&2; exit 1
+        fi
+        echo "note: optional service $b not built -- skipping" >&2; return 0
+    fi
     cp "$src" "$P/bin/$b"
+}
+# Ladybird is the native front end; headless-shot the render-to-PNG tool.
+for b in Ladybird headless-shot \
+         ladybird-render ladybird-gpu ladybird-net ladybird-image ladybird-driver \
+         ladybird-hub ladybird-probe; do
+    copy_one "$b" required
+done
+# Media / native-chrome services (wg:media #46, wg:chrome #48).
+for b in ladybird-audio ladybird-video ladybird-media ladybird-camera ladybird-webrtc; do
+    copy_one "$b" optional
 done
 
 # --- 2. Ladybird's own libraries --------------------------------------------

@@ -87,6 +87,20 @@ EGLAPI EGLBoolean EGLAPIENTRY eglDestroyImage(EGLDisplay dpy, EGLImage image);
 EGLAPI EGLDisplay EGLAPIENTRY eglGetPlatformDisplay(EGLenum platform, void* native_display, EGLAttrib const* attrib_list);
 EGLAPI EGLSurface EGLAPIENTRY eglCreatePbufferFromClientBuffer(EGLDisplay dpy, EGLenum buftype, EGLClientBuffer buffer, EGLConfig config, EGLint const* attrib_list);
 
+
+// --- EGL 1.5 fence sync (added for Services/Compositor/OpenGLContext.cpp) ---
+// The upload_copy_fence member is declared unconditionally; the eglCreateSync/
+// eglClientWaitSync/eglDestroySync uses are inside #ifdef ENABLE_WEBGL, which is
+// OFF on DeBeOS, so these entry points are declared but never linked here.
+typedef void* EGLSync;
+typedef uint64_t EGLTime;
+#define EGL_NO_SYNC ((EGLSync)0)
+#define EGL_SYNC_FENCE 0x30F9
+#define EGL_FOREVER 0xFFFFFFFFFFFFFFFFull
+EGLAPI EGLSync EGLAPIENTRY eglCreateSync(EGLDisplay dpy, EGLenum type, EGLAttrib const* attrib_list);
+EGLAPI EGLint EGLAPIENTRY eglClientWaitSync(EGLDisplay dpy, EGLSync sync, EGLint flags, EGLTime timeout);
+EGLAPI EGLBoolean EGLAPIENTRY eglDestroySync(EGLDisplay dpy, EGLSync sync);
+
 #ifdef __cplusplus
 }
 #endif
