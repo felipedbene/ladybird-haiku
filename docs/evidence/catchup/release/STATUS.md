@@ -25,3 +25,8 @@ Next: monitor build sentinels under /boot/home/wall-logs-rev8/.
 - phase_build now builds + asserts WebRTCClient (libexec/ladybird-webrtc).
 - CameraServer (default helper set) builds via libyuv_devel + ffmpeg9_devel (installed).
 - Rebuilt from a fresh build-rev8 (build was only ~8% in).
+
+## Build progress (2026-12-18 ~18:46 GMT)
+- lbpatch/pc/configure OK; ffmpeg9 resolved (/boot/system/develop/lib/libavcodec.so, avcodec.so.63).
+- Full stack incl. webrtc applies clean. Build at ~1024/2508, compiling libweb_rust (single-threaded rustc on Haiku); no errors.
+- Rollback staged: ladybird-0~git90998c5d-9-arm64.hpkg (the CURRENTLY LIVE build = revision 9 at old pin git90998c5d; brief said rev7, live verified rev9) sha256 966404307fff3777984f530d0514a75679607f5449ba048d4ca28491fbaf7dcd at s3 .../release/rollback/.
