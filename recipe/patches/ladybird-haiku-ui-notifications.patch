@@ -11,10 +11,9 @@ index 18bb83085d6..1879bd4f550 100644
  #include <UI/Haiku/Tab.h>
  #include <UI/Haiku/WebViewBridge.h>
  #include <UI/Haiku/GeolocationProviderHaiku.h>
-@@ -72,6 +74,14 @@ public:
-             });
-             return;
-         }
+@@ -62,4 +64,12 @@ public:
+     virtual void MessageReceived(BMessage* message) override
+     {
 +        if (message->what == kMsgNotificationClicked) {
 +            auto id = message->GetUInt64("id", 0);
 +            Application::post_to_core([id] {
