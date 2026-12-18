@@ -205,6 +205,18 @@ phase_lbpatch() {
 		[ -n "$f" ] && git apply -R --quiet "$f" 2>/dev/null || true
 	done
 	git checkout -- .
+	# A reused box accumulates untracked files from a prior patch apply that the
+	# reverse-apply above cannot always undo: when a patch was last applied in a
+	# slightly different form, `git apply -R` does not match and leaves its new
+	# files behind, and the forward `git apply` below then refuses with
+	# "<file>: already exists in working directory" (every new file under
+	# UI/Haiku/ from ladybird-haiku-ui.patch hits this). `git checkout -- .`
+	# only restores tracked files, so remove untracked ones too to bring the
+	# tree back to the target tag -- but preserve the out-of-source build trees
+	# (build-*) that this and other groups reuse. (-e keeps the plain checkout's
+	# promise not to delete the build dir; without -x, gitignored paths are kept
+	# regardless.)
+	git clean -fdq -e 'build-*'
 
 	# Core platform patch. Kept on `patch -p1`: it is what every build has used
 	# against this checkout; `git apply` is stricter about context.
