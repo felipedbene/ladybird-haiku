@@ -89,3 +89,48 @@ the row-level shrink entirely (ON ≡ OFF). Owner of `ladybird-622.patch` / `Dam
 (#48) should re-check that `present_front_bitmap` / `PageView` hooks see the real sub-row text
 damage on the new paint path, and that the scroll residual rects are not being inflated to
 coarse bands.
+
+---
+
+## Re-run after fix (catchup/fix-622b, build `/boot/home/lb/build-rev8`, 2026-12-18)
+
+Fixes applied on the 2026.51.1 paint path, both in `ladybird-622.patch`:
+- **Text (#88):** the refinement was bypassed whenever `m_present_needs_full_copy` was set
+  (`on_page_background_color_change` fires on text repaints), so text ON ≡ OFF. Branch the plain
+  full copy on a just-(re)allocated buffer (`buffer_reset`) instead; `copy_changed()` over the
+  viewport yields the same complete BBitmap while reporting only the ~20 rows that change.
+- **Scroll (option b):** extend the blit band to the full shift overlap `[max(0,-dy), min(h,h-dy))`
+  inside `present_front_bitmap`, instead of `find_vertical_shift`'s longest contiguous run. A stray
+  sub-pixel-broken row no longer evicts the clean-shifting rows beyond it from the blit.
+  `find_vertical_shift` and test-622 are unchanged; `residual_rects` repaints any row the blit
+  leaves wrong, so correctness does not depend on the guessed shift. `max_damage_rects` 8 → 32.
+
+Method identical to the gate above (RP_DRAW_BITMAP work − time-matched idle keyframe `= 2,343,332 B`, ÷ units). Scroll figures are the median of 3 interleaved ON/OFF runs; the per-run spread on ON was < 0.3 %.
+
+| metric | gate (rev 9) | before fix (ON) | **after fix — ON** | after fix — OFF | result |
+|---|---:|---:|---:|---:|---|
+| typing B/key | 3,774 | 424,361 | **~958** | ~435,518 | **PASS** (≈4× under gate; 443× lower than before) |
+| scroll B/notch | 302,422 | 659,840 | **~397,000** | ~740,000 | **FAIL** (1.31×; was 2.18×) |
+
+Scroll ON per-run: 396,847 / 397,394 / 397,768 B/notch (idle = 2,343,332 B each run, deterministic).
+
+**Scroll residual breakdown.** The #622-controlled part of scroll traffic — the CopyBits replay plus
+the residual rects (the newly-exposed strip + a few sub-pixel rows) — is ~214,000 B/notch, **under
+the gate**. The remaining ~183,000 B/notch is extra full-frame refreshes app_server's
+RemoteHWInterface pushes during active scrolling (content-dense keyframes not present in the idle
+baseline, so not cancelled by the subtraction). rev 9 was measured on the *old* engine (pin
+90998c5d), whose scroll re-rasterised less and triggered fewer such keyframes; the gap is an engine
+trait the paint-side refinement cannot suppress. Option (b) has brought scroll as low as the
+refinement can take it (residual ≈ unavoidable exposed-strip content).
+
+**Correctness / artifacts.** test-622 `ALL PASS` (DamageRefinement.h unchanged; mutation arms fail
+18/2/83 of 400 as designed). Settle frames after scroll, typing and a window drag (large moving
+damage) are clean — no ghosting, stale rows or corruption (`622bfix/{scroll,text,window_drag}_settle.png`).
+A resize changes the buffer size → `buffer_reset` → plain full copy (the refinement is not involved),
+so no refinement artifact is possible on resize.
+
+**Verdict.** Typing PASSES. Scroll still fails the strict gate (1.31×) but is much improved and at
+the refinement's floor; the overage is app_server keyframe behaviour on the 2026.51.1 engine. Package
+`ladybird-2026.51.1-2-arm64.hpkg` built from this tree and staged to
+`s3://haiku-graviton-668984504585-us-east-2/staging/ladybird-catchup/release/`
+(sha256 `0e8113ffe48059977983b20c9387903205a963deeafbc35337105363c85bd3a2`).

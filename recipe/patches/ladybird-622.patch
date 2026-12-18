@@ -349,7 +349,7 @@ index c5a21e5739..0d1bdf6bef 100644
 +    // #622: finer damage than `damage`'s bounding box, for the remote desktop (see DamageRefinement.h). A scroll
 +    // leaves two small rects far apart (an overlay scrollbar thumb and the exposed strip) whose bounding box is the
 +    // whole view; invalidating them one by one keeps the repaint, and the wire traffic, to what changed.
-+    static constexpr int max_damage_rects = 8;
++    static constexpr int max_damage_rects = 32;
 +    Gfx::IntRect damage_rects[max_damage_rects];
 +    int damage_rect_count { 0 };
 +    // A scroll [C] found by row comparison: before invalidating, [W] blits window rows [scroll_top + scroll_dy,
@@ -395,7 +395,7 @@ index 87a39a4f92..81fa5187ca 100644
          if (!m_surface->bitmap || m_surface->size != size) {
              delete m_surface->bitmap;
              m_surface->bitmap = new BBitmap(BRect(0, 0, size.width() - 1, size.height() - 1), 0, B_RGB32);
-@@ -180,15 +185,66 @@
+@@ -180,15 +185,79 @@
              }
              m_surface->size = size;
              m_present_needs_full_copy = true;
@@ -439,20 +439,33 @@ index 87a39a4f92..81fa5187ca 100644
 +            if (m_scroll_scratch.size() < static_cast<size_t>(2 * h))
 +                m_scroll_scratch.resize(2 * h);
 +            auto shift = DR::find_vertical_shift(destination, destination_pitch, source, source_pitch, w, h, m_scroll_scratch.data(), minimum_scroll_rows);
++            // #622 option (b): the blit band is the full overlap a shift of dy can cover
++            // ([max(0,-dy), min(h, h-dy))), not just find_vertical_shift's longest contiguous exact-match run.
++            // A single sub-pixel-broken row during a scroll must not drop the clean-shifting rows beyond it out
++            // of the blit: a row outside the band is compared unshifted (old y vs new y) and so always counts as
++            // residual, whereas a row inside the band that the blit leaves wrong is reported by residual_rects.
++            // Extending the band therefore never shows a wrong pixel -- it only turns rows that DO shift cleanly
++            // from a full redraw into a cheap CopyBits. Correctness does not depend on the guessed shift.
++            int band_top = shift.top;
++            int band_bottom = shift.bottom;
++            if (shift.is_valid()) {
++                band_top = shift.dy < 0 ? -shift.dy : 0;
++                band_bottom = shift.dy > 0 ? h - shift.dy : h;
++            }
 +            // residual_rects compares what the window currently shows (the OLD pixels still in `destination`) against
 +            // the new `source`, modelling the post-blit screen. It MUST run before copy_changed overwrites those old
 +            // pixels -- otherwise it compares new-against-new, reports nothing, and the rows a blit does not fix are
 +            // left stale on screen (scroll ghosting).
 +            DR::Rect rects[PresentSurface::max_damage_rects];
 +            long area = 0;
-+            int const count = DR::residual_rects(destination, destination_pitch, source, source_pitch, w, h, shift.dy, shift.top, shift.bottom, rects, PresentSurface::max_damage_rects, &area);
++            int const count = DR::residual_rects(destination, destination_pitch, source, source_pitch, w, h, shift.dy, band_top, band_bottom, rects, PresentSurface::max_damage_rects, &area);
 +            // Now bring destination up to the new frame; band rows are copied but reported via the blit instead.
-+            DR::copy_changed(destination, destination_pitch, source, source_pitch, DR::Rect { 0, 0, w, h }, shift.top, shift.bottom);
++            DR::copy_changed(destination, destination_pitch, source, source_pitch, DR::Rect { 0, 0, w, h }, band_top, band_bottom);
 +            if (shift.is_valid()) {
 +                m_surface->scroll_pending = true;
 +                m_surface->scroll_dy = shift.dy;
-+                m_surface->scroll_top = shift.top;
-+                m_surface->scroll_bottom = shift.bottom;
++                m_surface->scroll_top = band_top;
++                m_surface->scroll_bottom = band_bottom;
 +            }
 +            Gfx::IntRect bbox;
 +            for (int i = 0; i < count; ++i) {
