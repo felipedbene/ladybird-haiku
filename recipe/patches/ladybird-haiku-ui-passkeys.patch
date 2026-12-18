@@ -1,0 +1,1074 @@
+Haiku chrome: WebAuthn passkey ceremony prompt (issue #52)
+
+Wires the Haiku chrome to the upstream WebAuthn ceremony hooks added in
+2026.51.1. Applies after ladybird-haiku-ui.patch and ladybird-622.patch, and
+stacks after the permissions (slot 1) and pip (slot 4) feature patches
+(OPTIONAL_PATCHES slot "passkeys").
+
+- Wires all six view hooks in Tab::install_view_callbacks:
+  on_request_passkey_choice, on_request_security_key_prompt,
+  on_update_phone_prompt, on_request_pin, on_show_passkey_message and
+  on_dismiss_passkey_prompt (types in LibWebView/PasskeyPrompts.h). The engine
+  runs one ceremony per view; each step is serialised to the window as a
+  BMessage and the parked callback is settled on the Core thread when the window
+  replies. A per-step serial carried round-trip lets the Tab drop an answer the
+  user gives after the engine has already moved the ceremony on.
+- New UI/Haiku/PasskeyWindow.{h,cpp}: a window-thread floating prompt reused for
+  the steps of one ceremony (choice list, security-key + hybrid QR step, PIN
+  step, terminal message), mirroring the role of UI/Qt/PasskeyPopover. The
+  hybrid QR is rendered from the engine's module bytes into a BBitmap.
+- New UI/Haiku/PasskeyUI.h: pure enum->label/body helpers shared by the Core
+  (request) and window (display) sides, like PermissionUI.h.
+- UI/Haiku/Messages.h: Core<->window message codes in namespace byte 'z'.
+
+Transport note (Haiku, this engine build): there is no WebAuthn transport yet.
+PlatformAuthenticatorBackend::create() returns null (no browser-kept passkey
+store; the upstream FIXME keeps credentials only on macOS/Linux),
+BluetoothAdvertScanner::is_supported() is false (so HybridSession::is_supported()
+and can_use_security_keys() are false -- no hybrid/QR), and there is no
+FidoHIDDevice for Haiku (no USB security key). The engine therefore surfaces
+on_show_passkey_message / on_dismiss_passkey_prompt here today; the security-key,
+QR and PIN steps are wired and rendered in full so the prompt is complete the
+moment any transport lands.
+
+Refs #52.
+
+diff --git a/UI/Haiku/BrowserWindow.cpp b/UI/Haiku/BrowserWindow.cpp
+index 36d61b64a62..a9ac80e1184 100644
+--- a/UI/Haiku/BrowserWindow.cpp
++++ b/UI/Haiku/BrowserWindow.cpp
+@@ -22,6 +22,7 @@
+ #include <UI/Haiku/LoadProgressView.h>
+ #include <UI/Haiku/Messages.h>
+ #include <UI/Haiku/PageView.h>
++#include <UI/Haiku/PasskeyWindow.h>
+ #include <UI/Haiku/PermissionUI.h>
+ #include <UI/Haiku/PrintSupport.h>
+ #include <UI/Haiku/SecurityButton.h>
+@@ -486,6 +487,10 @@ BrowserWindow::~BrowserWindow()
+         if (m_suggestions->LockLooper())
+             m_suggestions->Quit();
+     }
++    // The passkey prompt is hidden, never quit, when a ceremony ends; destroy it for real with its owner window.
++    if (m_passkey_window != nullptr && m_passkey_window->Lock())
++        m_passkey_window->Quit();
++    m_passkey_window = nullptr;
+ }
+ 
+ void BrowserWindow::clear_file_picker()
+@@ -519,6 +524,16 @@ void BrowserWindow::post_to_current_tab(Function<void(Tab&)> task)
+         post_to_tab(*m_current_tab_id, move(task));
+ }
+ 
++// The one passkey ceremony prompt for this window (issue #52), made on first use. It builds its UI and starts its
++// looper on the first Show() inside a show_* step, and is hidden (not quit) between ceremonies, so the pointer is
++// reused for the window's life and torn down in the destructor. It posts its answers back to this window.
++PasskeyWindow& BrowserWindow::passkey_window()
++{
++    if (m_passkey_window == nullptr)
++        m_passkey_window = new PasskeyWindow(BMessenger(this));
++    return *m_passkey_window;
++}
++
+ void BrowserWindow::start_print_current_tab()
+ {
+     if (!m_current_tab_id.has_value())
+@@ -1508,6 +1523,53 @@ void BrowserWindow::MessageReceived(BMessage* message)
+         show_site_settings(message);
+         return;
+ 
++    // ---- WebAuthn passkey ceremony (issue #52) ----
++    // Core -> window: forward each step to the one PasskeyWindow.
++    case kMsgShowPasskeyChoice:
++        passkey_window().show_choice(*message);
++        return;
++    case kMsgShowPasskeySecurityKey:
++        passkey_window().show_security_key(*message);
++        return;
++    case kMsgUpdatePasskeyPhone:
++        if (m_passkey_window != nullptr)
++            m_passkey_window->update_phone(message->GetInt32("state", 0));
++        return;
++    case kMsgShowPasskeyPin:
++        passkey_window().show_pin(*message);
++        return;
++    case kMsgShowPasskeyMessage:
++        passkey_window().show_message(*message);
++        return;
++    case kMsgDismissPasskeyPrompt:
++        if (m_passkey_window != nullptr)
++            m_passkey_window->dismiss();
++        return;
++    // window -> Core: the PasskeyWindow's answer. Settle the engine's parked callback on the Core thread; the serial
++    // ("req") lets the Tab drop an answer for a step the engine has already superseded.
++    case kMsgPasskeyChoiceClosed: {
++        auto serial = message->GetUInt64("req", 0);
++        bool has = message->GetBool("has", false);
++        auto index = static_cast<u32>(message->GetInt32("index", 0));
++        post_to_tab(tab_id, [serial, has, index](Tab& tab) { tab.passkey_choice_closed(serial, has, index); });
++        return;
++    }
++    case kMsgPasskeyCancelled: {
++        auto serial = message->GetUInt64("req", 0);
++        post_to_tab(tab_id, [serial](Tab& tab) { tab.passkey_security_key_cancelled(serial); });
++        return;
++    }
++    case kMsgPasskeyPinClosed: {
++        auto serial = message->GetUInt64("req", 0);
++        bool has = message->GetBool("has", false);
++        char const* pin_text = message->GetString("pin", "");
++        String pin;
++        if (auto parsed = String::from_utf8(StringView { pin_text, strlen(pin_text) }); !parsed.is_error())
++            pin = parsed.release_value();
++        post_to_tab(tab_id, [serial, has, pin = move(pin)](Tab& tab) mutable { tab.passkey_pin_closed(serial, has, move(pin)); });
++        return;
++    }
++
+     // ---- Omnibox suggestions (Core -> window) ----
+     case kMsgOmniSuggestions:
+         show_suggestions(*message);
+diff --git a/UI/Haiku/BrowserWindow.h b/UI/Haiku/BrowserWindow.h
+index 2c2f816d420..5c094ca969c 100644
+--- a/UI/Haiku/BrowserWindow.h
++++ b/UI/Haiku/BrowserWindow.h
+@@ -36,6 +36,7 @@ class CrashOverlay;
+ class FindBar;
+ class LoadProgressView;
+ class PageView;
++class PasskeyWindow;
+ class SecurityButton;
+ class SuggestionWindow;
+ class Tab;
+@@ -94,6 +95,10 @@ private:
+     // message: show_permission_prompt raises the allow/block BAlert, show_site_settings the security-button panel.
+     void show_permission_prompt(BMessage* message);
+     void show_site_settings(BMessage* message);
++    // The WebAuthn passkey ceremony prompt (issue #52), created on first use and reused for the window's life. Each
++    // Core -> window passkey message is forwarded to it; its answers return here as kMsgPasskey*Closed and are posted
++    // to the Core thread.
++    PasskeyWindow& passkey_window();
+     void focus_and_restore_location();
+     void location_text_edited();
+     void show_suggestions(BMessage const&);
+@@ -180,6 +185,10 @@ private:
+     // window's life (closing it only hides it); torn down in the destructor. Shows the active tab's output only.
+     ConsoleWindow* m_console_window { nullptr };
+ 
++    // The WebAuthn passkey ceremony prompt (issue #52). Lazily created, reused across ceremonies, and quit in the
++    // destructor. A floating window with its own looper; it posts answers back to this window.
++    PasskeyWindow* m_passkey_window { nullptr };
++
+     bool m_may_quit { false };
+ 
+     BookmarksBar* m_bookmarks_bar { nullptr };
+diff --git a/UI/Haiku/CMakeLists.txt b/UI/Haiku/CMakeLists.txt
+index 98369fdfedc..262ab822edd 100644
+--- a/UI/Haiku/CMakeLists.txt
++++ b/UI/Haiku/CMakeLists.txt
+@@ -28,6 +28,7 @@ target_sources(ladybird PRIVATE
+     GeolocationProviderHaiku.cpp
+     KeyMapping.cpp
+     PageView.cpp
++    PasskeyWindow.cpp
+     PictureInPictureWindow.cpp
+     PrintSupport.cpp
+     ProfilePrompt.cpp
+diff --git a/UI/Haiku/Messages.h b/UI/Haiku/Messages.h
+index deca1a44abf..f1f09e803c8 100644
+--- a/UI/Haiku/Messages.h
++++ b/UI/Haiku/Messages.h
+@@ -150,6 +150,21 @@ enum : uint32 {
+     kMsgShowPermissionPrompt = four_cc('l', 'b', 'y', 'p'),   // Core -> window: "tab" u64, "req" u64, "requester" string, "name" int32 (PermissionName), "notice" bool, "one_time" bool
+     kMsgPermissionPromptClosed = four_cc('l', 'b', 'y', 'c'), // window -> Core (post_to_tab): "tab" u64, "req" u64, "outcome" int32 (PromptOutcome)
+     kMsgShowSiteSettings = four_cc('l', 'b', 'y', 's'),       // Core -> window: "tab" u64, "has_site" bool, "host" string, repeated "pname" int32, "pdecision" int32 (-1 ask / 0 allow / 1 allow-once / 2 block), "prequested" bool
++
++    // WebAuthn passkey ceremony prompt (issue #52), namespace byte 'z'. The engine drives one ceremony per view
++    // through the view's passkey hooks (ViewImplementation.h on_request_passkey_choice / on_request_security_key_prompt
++    // / on_update_phone_prompt / on_request_pin / on_show_passkey_message / on_dismiss_passkey_prompt). The owning Tab
++    // serialises each step here; the window's PasskeyWindow shows it, and the user's answer travels back as a reply
++    // below (post_to_tab) carrying the step serial ("req") so a late answer for a superseded step is dropped.
++    kMsgShowPasskeyChoice = four_cc('l', 'b', 'z', 'C'),      // Core -> window: "tab" u64, "req" u64, "kind" int32 (PasskeyChoiceKind), "rp" string, repeated "opt" string
++    kMsgShowPasskeySecurityKey = four_cc('l', 'b', 'z', 'K'), // Core -> window: "tab" u64, "req" u64, "kind" int32 (SecurityKeyPromptKind), "rp" string, "qr" raw bytes (one byte per QR module, side = isqrt(len))
++    kMsgUpdatePasskeyPhone = four_cc('l', 'b', 'z', 'F'),     // Core -> window: "tab" u64, "state" int32 (PhonePromptState)
++    kMsgShowPasskeyPin = four_cc('l', 'b', 'z', 'P'),         // Core -> window: "tab" u64, "req" u64, "reason" int32 (PinPromptReason), "rp" string
++    kMsgShowPasskeyMessage = four_cc('l', 'b', 'z', 'M'),     // Core -> window: "tab" u64, "message" int32 (PasskeyMessage), "rp" string
++    kMsgDismissPasskeyPrompt = four_cc('l', 'b', 'z', 'D'),   // Core -> window: "tab" u64
++    kMsgPasskeyChoiceClosed = four_cc('l', 'b', 'z', 'c'),    // window -> Core (post_to_tab): "tab" u64, "req" u64, "has" bool, "index" int32
++    kMsgPasskeyCancelled = four_cc('l', 'b', 'z', 'x'),       // window -> Core (post_to_tab): "tab" u64, "req" u64 (security-key step cancelled)
++    kMsgPasskeyPinClosed = four_cc('l', 'b', 'z', 'p'),       // window -> Core (post_to_tab): "tab" u64, "req" u64, "has" bool, "pin" string
+ };
+ 
+ }
+diff --git a/UI/Haiku/PasskeyUI.h b/UI/Haiku/PasskeyUI.h
+new file mode 100644
+index 00000000000..f511faaac5b
+--- /dev/null
++++ b/UI/Haiku/PasskeyUI.h
+@@ -0,0 +1,199 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <LibWebView/PasskeyPrompts.h>
++
++#include <String.h>
++
++// Pure label/body helpers for the WebAuthn ceremony prompt, shared by the Core side (which only forwards the enum +
++// relying-party id to the window) and the window side (which turns them into what the user reads). No Haiku view or
++// LibWebView view types, so both threads may call them. The wording mirrors UI/Qt/PasskeyPopover.cpp.
++
++namespace Ladybird {
++
++// The heading of the "choose a passkey / authenticator" step.
++inline char const* passkey_choice_title(WebView::PasskeyChoiceKind kind)
++{
++    switch (kind) {
++    case WebView::PasskeyChoiceKind::Account:
++    case WebView::PasskeyChoiceKind::AccountOrSecurityKey:
++    case WebView::PasskeyChoiceKind::AccountForFormControl:
++        return "Sign in with a passkey";
++    case WebView::PasskeyChoiceKind::Authenticator:
++        return "Create a passkey";
++    case WebView::PasskeyChoiceKind::OtherWaysToSignIn:
++        return "Other ways to sign in";
++    case WebView::PasskeyChoiceKind::OtherWaysToCreate:
++        return "Other ways to create a passkey";
++    case WebView::PasskeyChoiceKind::PasskeysNotRead:
++        return "Passkeys could not be read";
++    }
++    return "Passkey";
++}
++
++// The explanatory line under the heading. `site` is the relying-party id (e.g. "webauthn.io").
++inline BString passkey_choice_body(WebView::PasskeyChoiceKind kind, BString const& site, bool has_options)
++{
++    BString body;
++    if (!has_options) {
++        // No options means the browser has no passkey for the site, which the user is told (ViewImplementation.h).
++        body << "There is no passkey for " << site << " on this computer.";
++        return body;
++    }
++    switch (kind) {
++    case WebView::PasskeyChoiceKind::Account:
++    case WebView::PasskeyChoiceKind::AccountOrSecurityKey:
++        body << "Choose a passkey to sign in to " << site << ".";
++        break;
++    case WebView::PasskeyChoiceKind::AccountForFormControl:
++        body << "Choose a passkey to sign in to " << site << ", or keep typing.";
++        break;
++    case WebView::PasskeyChoiceKind::Authenticator:
++        body << "Choose where to create a passkey for " << site << ".";
++        break;
++    case WebView::PasskeyChoiceKind::OtherWaysToSignIn:
++        body << "Choose another way to sign in to " << site << ".";
++        break;
++    case WebView::PasskeyChoiceKind::OtherWaysToCreate:
++        body << "Choose another way to create a passkey for " << site << ".";
++        break;
++    case WebView::PasskeyChoiceKind::PasskeysNotRead:
++        body << "The passkeys for " << site << " could not be read. Try again, or choose another way.";
++        break;
++    }
++    return body;
++}
++
++// The label of the button that answers a choice step with "none" (cancel, or -- for a form control -- keep typing).
++inline char const* passkey_choice_decline_label(WebView::PasskeyChoiceKind kind)
++{
++    if (kind == WebView::PasskeyChoiceKind::AccountForFormControl)
++        return "Keep typing";
++    return "Not now";
++}
++
++inline char const* security_key_title(WebView::SecurityKeyPromptKind kind)
++{
++    switch (kind) {
++    case WebView::SecurityKeyPromptKind::SignIn:
++        return "Use a security key or phone to sign in";
++    case WebView::SecurityKeyPromptKind::CreatePasskey:
++        return "Use a security key or phone to create a passkey";
++    }
++    return "Use a security key or phone";
++}
++
++inline BString security_key_body(WebView::SecurityKeyPromptKind kind, BString const& site)
++{
++    BString body;
++    switch (kind) {
++    case WebView::SecurityKeyPromptKind::SignIn:
++        body << "Scan the code below with your phone, or touch your security key, to sign in to " << site << ".";
++        break;
++    case WebView::SecurityKeyPromptKind::CreatePasskey:
++        body << "Scan the code below with your phone, or touch your security key, to create a passkey for " << site << ".";
++        break;
++    }
++    return body;
++}
++
++// The one-line phone status under the QR code.
++inline char const* phone_prompt_status(WebView::PhonePromptState state)
++{
++    switch (state) {
++    case WebView::PhonePromptState::ShowsQRCode:
++        return "Scan the code with your phone's camera.";
++    case WebView::PhonePromptState::BluetoothIsOff:
++        return "Turn Bluetooth on so a phone can answer.";
++    case WebView::PhonePromptState::BluetoothIsNotAllowed:
++        return "Ladybird is not allowed to use Bluetooth.";
++    case WebView::PhonePromptState::NoBluetooth:
++        return "This computer has no Bluetooth, so a phone cannot answer.";
++    case WebView::PhonePromptState::Connecting:
++        return "A phone scanned the code. Connecting\xE2\x80\xA6";
++    case WebView::PhonePromptState::WaitingForUser:
++        return "Continue on your phone.";
++    }
++    return "";
++}
++
++inline char const* pin_prompt_title(WebView::PinPromptReason reason)
++{
++    switch (reason) {
++    case WebView::PinPromptReason::SecurityKeyRequired:
++    case WebView::PinPromptReason::SecurityKeyWrong:
++        return "Enter your security key PIN";
++    case WebView::PinPromptReason::NewBrowserPin:
++        return "Create a PIN for your passkeys";
++    case WebView::PinPromptReason::BrowserPinRequired:
++    case WebView::PinPromptReason::BrowserPinWrong:
++        return "Enter your passkeys PIN";
++    }
++    return "Enter your PIN";
++}
++
++inline BString pin_prompt_body(WebView::PinPromptReason reason, BString const& site)
++{
++    BString body;
++    switch (reason) {
++    case WebView::PinPromptReason::SecurityKeyRequired:
++        body << "Enter the PIN of your security key to continue with " << site << ".";
++        break;
++    case WebView::PinPromptReason::SecurityKeyWrong:
++        body << "That PIN was wrong. Enter the PIN of your security key again.";
++        break;
++    case WebView::PinPromptReason::NewBrowserPin:
++        body << "Choose a PIN of at least " << static_cast<int32>(WebView::shortest_browser_pin)
++             << " characters to protect the passkeys this browser keeps.";
++        break;
++    case WebView::PinPromptReason::BrowserPinRequired:
++        body << "Enter the PIN of the passkeys this browser keeps to continue with " << site << ".";
++        break;
++    case WebView::PinPromptReason::BrowserPinWrong:
++        body << "That PIN was wrong. Enter the PIN of the passkeys this browser keeps again.";
++        break;
++    }
++    return body;
++}
++
++// Whether the PIN step asks the user to type the PIN a second time (only when setting a new one).
++inline bool pin_prompt_confirms(WebView::PinPromptReason reason)
++{
++    return reason == WebView::PinPromptReason::NewBrowserPin;
++}
++
++inline BString passkey_message_text(WebView::PasskeyMessage message, BString const& site)
++{
++    BString body;
++    switch (message) {
++    case WebView::PasskeyMessage::SecurityKeyHasNoPasskey:
++        body << "That security key has no passkey for " << site << ".";
++        break;
++    case WebView::PasskeyMessage::SecurityKeyAlreadyHasPasskey:
++        body << "That security key already has a passkey for " << site << ".";
++        break;
++    case WebView::PasskeyMessage::SecurityKeyPinBlocked:
++        body << "That security key is locked. Too many wrong PINs were entered.";
++        break;
++    case WebView::PasskeyMessage::SecurityKeyNotSupported:
++        body << "This computer cannot use a security key.";
++        break;
++    case WebView::PasskeyMessage::PhoneHasNoPasskey:
++        body << "That phone has no passkey for " << site << ".";
++        break;
++    case WebView::PasskeyMessage::PhoneAlreadyHasPasskey:
++        body << "That phone already has a passkey for " << site << ".";
++        break;
++    case WebView::PasskeyMessage::PhoneNotSupported:
++        body << "That phone cannot be used here.";
++        break;
++    }
++    return body;
++}
++
++}
+diff --git a/UI/Haiku/PasskeyWindow.cpp b/UI/Haiku/PasskeyWindow.cpp
+new file mode 100644
+index 00000000000..4b3e9b7be84
+--- /dev/null
++++ b/UI/Haiku/PasskeyWindow.cpp
+@@ -0,0 +1,405 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include <UI/Haiku/Messages.h>
++#include <UI/Haiku/PasskeyUI.h>
++#include <UI/Haiku/PasskeyWindow.h>
++
++#include <Autolock.h>
++#include <Bitmap.h>
++#include <Button.h>
++#include <GroupLayout.h>
++#include <GroupView.h>
++#include <LayoutBuilder.h>
++#include <Screen.h>
++#include <SpaceLayoutItem.h>
++#include <StringView.h>
++#include <TextControl.h>
++#include <TextView.h>
++#include <View.h>
++
++#include <math.h>
++
++namespace Ladybird {
++
++// Internal button codes, private to this window. Translated in MessageReceived into the kMsgPasskey*Closed replies
++// the BrowserWindow forwards to the Core thread. four_cc, not multi-character literals (clang -Wmultichar, Messages.h).
++static constexpr uint32 kChoose = four_cc('p', 'I', 'c', 'h');     // "index" int32
++static constexpr uint32 kChoiceNone = four_cc('p', 'I', 'n', 'n'); // decline / keep typing
++static constexpr uint32 kSecurityCancel = four_cc('p', 'I', 'c', 'n');
++static constexpr uint32 kPinSubmit = four_cc('p', 'I', 'p', 's');
++static constexpr uint32 kPinCancel = four_cc('p', 'I', 'p', 'c');
++static constexpr uint32 kMessageOk = four_cc('p', 'I', 'm', 'o');
++static constexpr uint32 kPinEdited = four_cc('p', 'I', 'p', 'e'); // a PIN field changed: re-check the submit button
++
++// Draws a WebAuthn hybrid QR code. The engine hands one byte per module of the square (non-zero = dark); the side is
++// the integer square root of the byte count. Rendered into a BBitmap at a few device pixels per module, with the
++// quiet border a scanner expects.
++class QrCodeView final : public BView {
++public:
++    QrCodeView(uint8 const* modules, size_t count)
++        : BView("qr", B_WILL_DRAW)
++    {
++        SetViewColor(255, 255, 255);
++        auto side = static_cast<int32>(::lround(::sqrt(static_cast<double>(count))));
++        if (side <= 0 || static_cast<size_t>(side) * static_cast<size_t>(side) > count)
++            return;
++
++        int32 const quiet = 4;       // modules of white border
++        int32 const scale = 6;       // device pixels per module
++        int32 const pixels = (side + 2 * quiet) * scale;
++        m_bitmap = new BBitmap(BRect(0, 0, pixels - 1, pixels - 1), B_RGB32);
++        if (m_bitmap->InitCheck() != B_OK) {
++            delete m_bitmap;
++            m_bitmap = nullptr;
++            return;
++        }
++        auto* bits = static_cast<uint8*>(m_bitmap->Bits());
++        auto row = static_cast<int32>(m_bitmap->BytesPerRow());
++        for (int32 y = 0; y < pixels; ++y) {
++            for (int32 x = 0; x < pixels; ++x) {
++                int32 mx = x / scale - quiet;
++                int32 my = y / scale - quiet;
++                bool dark = mx >= 0 && my >= 0 && mx < side && my < side
++                    && modules[static_cast<size_t>(my) * side + mx] != 0;
++                uint8 v = dark ? 0 : 255;
++                uint8* p = bits + y * row + x * 4;
++                p[0] = v; // B
++                p[1] = v; // G
++                p[2] = v; // R
++                p[3] = 255;
++            }
++        }
++        SetExplicitMinSize(BSize(pixels, pixels));
++        SetExplicitMaxSize(BSize(pixels, pixels));
++        SetExplicitPreferredSize(BSize(pixels, pixels));
++    }
++
++    ~QrCodeView() override { delete m_bitmap; }
++
++    void Draw(BRect) override
++    {
++        if (m_bitmap)
++            DrawBitmap(m_bitmap, BPoint(0, 0));
++    }
++
++private:
++    BBitmap* m_bitmap { nullptr };
++};
++
++PasskeyWindow::PasskeyWindow(BMessenger reply_target)
++    : BWindow(BRect(0, 0, 100, 100), "Passkey", B_FLOATING_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL,
++          B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_AUTO_UPDATE_SIZE_LIMITS)
++    , m_reply_target(reply_target)
++{
++    SetLayout(new BGroupLayout(B_VERTICAL));
++}
++
++PasskeyWindow::~PasskeyWindow() = default;
++
++// A read-only, word-wrapping label for a step's body sentence, bounded to a readable width.
++static BTextView* make_body_view(char const* text)
++{
++    auto* view = new BTextView("body");
++    view->SetText(text);
++    view->MakeEditable(false);
++    view->MakeSelectable(false);
++    view->SetWordWrap(true);
++    view->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
++    view->SetExplicitMinSize(BSize(340, B_SIZE_UNSET));
++    view->SetExplicitMaxSize(BSize(340, B_SIZE_UNSET));
++    return view;
++}
++
++void PasskeyWindow::clear_content()
++{
++    if (m_content) {
++        m_content->RemoveSelf();
++        delete m_content;
++        m_content = nullptr;
++    }
++    m_phone_status = nullptr;
++    m_pin_field = nullptr;
++    m_pin_confirmation_field = nullptr;
++    m_shortest_pin = 0;
++}
++
++BView* PasskeyWindow::begin_step(char const* title, char const* body)
++{
++    clear_content();
++    m_answered = false;
++    m_content = new BGroupView(B_VERTICAL, B_USE_SMALL_SPACING);
++    m_content->GroupLayout()->SetInsets(B_USE_WINDOW_SPACING);
++    static_cast<BGroupLayout*>(GetLayout())->AddView(m_content);
++
++    auto* title_view = new BStringView("title", title);
++    BFont font;
++    title_view->GetFont(&font);
++    font.SetFace(B_BOLD_FACE);
++    font.SetSize(font.Size() * 1.2);
++    title_view->SetFont(&font, B_FONT_FAMILY_AND_STYLE | B_FONT_SIZE);
++    m_content->AddChild(title_view);
++    if (body != nullptr && body[0] != '\0')
++        m_content->AddChild(make_body_view(body));
++    return m_content;
++}
++
++void PasskeyWindow::finish_step(BView*, BButton* default_button)
++{
++    if (default_button != nullptr)
++        default_button->MakeDefault(true);
++    place_on_screen();
++    if (IsHidden())
++        Show();
++    else
++        Activate(true);
++}
++
++void PasskeyWindow::place_on_screen()
++{
++    // Centre horizontally, a third of the way down the main screen, like a modal prompt. AUTO_UPDATE_SIZE_LIMITS has
++    // already sized the window to its content by the time this runs after layout.
++    BScreen screen(this);
++    if (!screen.IsValid())
++        return;
++    auto frame = screen.Frame();
++    auto size = Bounds();
++    float x = frame.left + (frame.Width() - size.Width()) / 2;
++    float y = frame.top + (frame.Height() - size.Height()) / 3;
++    MoveTo(x, y);
++}
++
++void PasskeyWindow::show_choice(BMessage const& request)
++{
++    BAutolock lock(this);
++    m_tab = request.GetUInt64("tab", 0);
++    m_serial = request.GetUInt64("req", 0);
++    m_step = Step::Choice;
++    auto kind = static_cast<WebView::PasskeyChoiceKind>(request.GetInt32("kind", 0));
++    BString site = request.GetString("rp", "this site");
++
++    type_code opt_type = B_STRING_TYPE;
++    int32 count = 0;
++    request.GetInfo("opt", &opt_type, &count);
++
++    auto* content = begin_step(passkey_choice_title(kind), passkey_choice_body(kind, site, count > 0).String());
++
++    for (int32 i = 0; i < count; ++i) {
++        BString label = request.GetString("opt", i, "");
++        auto* msg = new BMessage(kChoose);
++        msg->AddInt32("index", i);
++        auto* button = new BButton("opt", label.String(), msg);
++        content->AddChild(button);
++    }
++
++    auto* decline = new BButton("decline", passkey_choice_decline_label(kind), new BMessage(kChoiceNone));
++    content->AddChild(decline);
++    finish_step(content, count > 0 ? nullptr : decline);
++}
++
++void PasskeyWindow::show_security_key(BMessage const& request)
++{
++    BAutolock lock(this);
++    m_tab = request.GetUInt64("tab", 0);
++    m_serial = request.GetUInt64("req", 0);
++    m_step = Step::SecurityKey;
++    auto kind = static_cast<WebView::SecurityKeyPromptKind>(request.GetInt32("kind", 0));
++    BString site = request.GetString("rp", "this site");
++
++    auto* content = begin_step(security_key_title(kind), security_key_body(kind, site).String());
++
++    void const* qr = nullptr;
++    ssize_t qr_len = 0;
++    if (request.FindData("qr", B_RAW_TYPE, &qr, &qr_len) == B_OK && qr != nullptr && qr_len > 0) {
++        auto* qr_view = new QrCodeView(static_cast<uint8 const*>(qr), static_cast<size_t>(qr_len));
++        auto* row = new BGroupView(B_HORIZONTAL);
++        row->GroupLayout()->AddItem(BSpaceLayoutItem::CreateGlue());
++        row->AddChild(qr_view);
++        row->GroupLayout()->AddItem(BSpaceLayoutItem::CreateGlue());
++        content->AddChild(row);
++    }
++
++    m_phone_status = new BStringView("phone", phone_prompt_status(WebView::PhonePromptState::ShowsQRCode));
++    content->AddChild(m_phone_status);
++
++    auto* cancel = new BButton("cancel", "Cancel", new BMessage(kSecurityCancel));
++    content->AddChild(cancel);
++    finish_step(content, cancel);
++}
++
++void PasskeyWindow::update_phone(int32 state)
++{
++    BAutolock lock(this);
++    if (m_step != Step::SecurityKey || m_phone_status == nullptr)
++        return;
++    m_phone_status->SetText(phone_prompt_status(static_cast<WebView::PhonePromptState>(state)));
++}
++
++void PasskeyWindow::show_pin(BMessage const& request)
++{
++    BAutolock lock(this);
++    m_tab = request.GetUInt64("tab", 0);
++    m_serial = request.GetUInt64("req", 0);
++    m_step = Step::Pin;
++    auto reason = static_cast<WebView::PinPromptReason>(request.GetInt32("reason", 0));
++    BString site = request.GetString("rp", "this site");
++    bool confirms = pin_prompt_confirms(reason);
++    m_shortest_pin = confirms ? static_cast<int32>(WebView::shortest_browser_pin) : 1;
++
++    auto* content = begin_step(pin_prompt_title(reason), pin_prompt_body(reason, site).String());
++
++    m_pin_field = new BTextControl("pin", "PIN:", "", nullptr);
++    m_pin_field->SetModificationMessage(new BMessage(kPinEdited));
++    content->AddChild(m_pin_field);
++    if (confirms) {
++        m_pin_confirmation_field = new BTextControl("pin2", "Repeat:", "", nullptr);
++        m_pin_confirmation_field->SetModificationMessage(new BMessage(kPinEdited));
++        content->AddChild(m_pin_confirmation_field);
++    }
++
++    auto* buttons = new BGroupView(B_HORIZONTAL, B_USE_SMALL_SPACING);
++    auto* cancel = new BButton("cancel", "Cancel", new BMessage(kPinCancel));
++    auto* submit = new BButton("submit", "Continue", new BMessage(kPinSubmit));
++    buttons->GroupLayout()->AddItem(BSpaceLayoutItem::CreateGlue());
++    buttons->AddChild(cancel);
++    buttons->AddChild(submit);
++    content->AddChild(buttons);
++
++    m_pin_field->MakeFocus(true);
++    finish_step(content, submit);
++}
++
++void PasskeyWindow::show_message(BMessage const& request)
++{
++    BAutolock lock(this);
++    m_tab = request.GetUInt64("tab", 0);
++    m_serial = 0;
++    m_step = Step::Message;
++    auto message = static_cast<WebView::PasskeyMessage>(request.GetInt32("message", 0));
++    BString site = request.GetString("rp", "this site");
++
++    auto* content = begin_step("Passkey", passkey_message_text(message, site).String());
++    auto* ok = new BButton("ok", "OK", new BMessage(kMessageOk));
++    content->AddChild(ok);
++    // A message step owes no answer to the engine; the OK button only takes the prompt away.
++    m_answered = true;
++    finish_step(content, ok);
++}
++
++void PasskeyWindow::dismiss()
++{
++    BAutolock lock(this);
++    m_step = Step::None;
++    m_answered = true;
++    if (!IsHidden())
++        Hide();
++}
++
++void PasskeyWindow::answer_choice(bool has_index, int32 index)
++{
++    if (m_answered)
++        return;
++    m_answered = true;
++    BMessage reply(kMsgPasskeyChoiceClosed);
++    reply.AddUInt64("tab", m_tab);
++    reply.AddUInt64("req", m_serial);
++    reply.AddBool("has", has_index);
++    reply.AddInt32("index", index);
++    m_reply_target.SendMessage(&reply);
++    if (!IsHidden())
++        Hide();
++}
++
++void PasskeyWindow::answer_cancel()
++{
++    if (m_answered)
++        return;
++    m_answered = true;
++    BMessage reply(kMsgPasskeyCancelled);
++    reply.AddUInt64("tab", m_tab);
++    reply.AddUInt64("req", m_serial);
++    m_reply_target.SendMessage(&reply);
++    if (!IsHidden())
++        Hide();
++}
++
++void PasskeyWindow::answer_pin(bool has_pin)
++{
++    if (m_answered)
++        return;
++    BString pin;
++    if (has_pin && m_pin_field != nullptr)
++        pin = m_pin_field->Text();
++    m_answered = true;
++    BMessage reply(kMsgPasskeyPinClosed);
++    reply.AddUInt64("tab", m_tab);
++    reply.AddUInt64("req", m_serial);
++    reply.AddBool("has", has_pin);
++    reply.AddString("pin", pin.String());
++    m_reply_target.SendMessage(&reply);
++    if (!IsHidden())
++        Hide();
++}
++
++void PasskeyWindow::MessageReceived(BMessage* message)
++{
++    switch (message->what) {
++    case kChoose:
++        answer_choice(true, message->GetInt32("index", 0));
++        return;
++    case kChoiceNone:
++        answer_choice(false, 0);
++        return;
++    case kSecurityCancel:
++        answer_cancel();
++        return;
++    case kPinSubmit: {
++        // A new-PIN step needs both fields to match and to be long enough; a plain PIN entry needs one character.
++        BString pin = m_pin_field != nullptr ? BString(m_pin_field->Text()) : BString();
++        if (pin.CountChars() < m_shortest_pin)
++            return;
++        if (m_pin_confirmation_field != nullptr && pin != BString(m_pin_confirmation_field->Text()))
++            return;
++        answer_pin(true);
++        return;
++    }
++    case kPinCancel:
++        answer_pin(false);
++        return;
++    case kPinEdited:
++        return; // the submit button validates on click; nothing to do live yet
++    case kMessageOk:
++        if (!IsHidden())
++            Hide();
++        return;
++    default:
++        BWindow::MessageReceived(message);
++    }
++}
++
++bool PasskeyWindow::QuitRequested()
++{
++    // Close box or Escape: answer the active step with "no answer" and keep the window for the next ceremony.
++    switch (m_step) {
++    case Step::Choice:
++        answer_choice(false, 0);
++        break;
++    case Step::SecurityKey:
++        answer_cancel();
++        break;
++    case Step::Pin:
++        answer_pin(false);
++        break;
++    case Step::Message:
++    case Step::None:
++        if (!IsHidden())
++            Hide();
++        break;
++    }
++    return false;
++}
++
++}
+diff --git a/UI/Haiku/PasskeyWindow.h b/UI/Haiku/PasskeyWindow.h
+new file mode 100644
+index 00000000000..6c9135945e3
+--- /dev/null
++++ b/UI/Haiku/PasskeyWindow.h
+@@ -0,0 +1,83 @@
++/*
++ * Copyright (c) 2026, the DeBeOS developers
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#include <Messenger.h>
++#include <String.h>
++#include <SupportDefs.h>
++#include <Window.h>
++
++class BBox;
++class BButton;
++class BGroupView;
++class BMessage;
++class BStringView;
++class BTextControl;
++class BView;
++
++namespace Ladybird {
++
++// The native Haiku prompt for a WebAuthn ceremony (issue #52). [W] only: it lives on the window thread as its own
++// floating BWindow, the way UI/Qt/PasskeyPopover is one widget reused for the whole ceremony. The owning BrowserWindow
++// forwards each Core -> window passkey message here; this window rebuilds its single content area for the step and,
++// when the user answers, posts one reply code (with the tab id and step serial it was shown with) back to the
++// BrowserWindow, which settles the engine's parked callback on the Core thread.
++//
++// The steps of one ceremony replace each other in place. A serial carried round-trip means a reply the user gives
++// after the engine has already moved the ceremony on is dropped by the Tab rather than answering the new step.
++class PasskeyWindow final : public BWindow {
++public:
++    explicit PasskeyWindow(BMessenger reply_target);
++    ~PasskeyWindow() override;
++
++    // Each takes the Core -> window request message and reads its own fields (see Messages.h for the field list).
++    void show_choice(BMessage const& request);
++    void show_security_key(BMessage const& request);
++    void update_phone(int32 state);
++    void show_pin(BMessage const& request);
++    void show_message(BMessage const& request);
++    // The ceremony went on or ended without the user: take the prompt away. A message step is left up to read.
++    void dismiss();
++
++    void MessageReceived(BMessage* message) override;
++    // Leaving the window by its close box or Escape answers the active step with "no answer".
++    bool QuitRequested() override;
++
++private:
++    // Clears the content area and the per-step state, and starts a fresh vertical layout to fill.
++    BView* begin_step(char const* title, char const* body);
++    void finish_step(BView* content, BButton* default_button);
++    void place_on_screen();
++    void answer_choice(bool has_index, int32 index);
++    void answer_cancel();
++    void answer_pin(bool has_pin);
++    void clear_content();
++
++    BMessenger m_reply_target;
++    BGroupView* m_content { nullptr };
++
++    // The step the window currently shows, and the tab + serial it belongs to, baked into every reply.
++    enum class Step : uint8 {
++        None,
++        Choice,
++        SecurityKey,
++        Pin,
++        Message,
++    };
++    Step m_step { Step::None };
++    uint64 m_tab { 0 };
++    uint64 m_serial { 0 };
++    bool m_answered { false };
++
++    // Live controls of the current step (null between steps).
++    BStringView* m_phone_status { nullptr };
++    BTextControl* m_pin_field { nullptr };
++    BTextControl* m_pin_confirmation_field { nullptr };
++    int32 m_shortest_pin { 0 };
++};
++
++}
+diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
+index 49d1e9c112d..14f7ba8935c 100644
+--- a/UI/Haiku/Tab.cpp
++++ b/UI/Haiku/Tab.cpp
+@@ -394,6 +394,86 @@ void Tab::install_view_callbacks()
+         if (matched.has_value())
+             m_pending_permission_prompts.remove(*matched);
+     };
++
++    // WebAuthn passkey ceremony (issue #52). A page's navigator.credentials.create()/get() runs a ceremony in the
++    // engine's AuthenticatorManager, which asks the chrome to show each step through these view hooks and settles the
++    // step with the callback it hands us. The prompt is window-thread UI (a PasskeyWindow), so every step travels as a
++    // BMessage and the parked callback is settled when the window replies. One ceremony runs per view at a time, so a
++    // single serial + callback slot is enough; each step bumps the serial so a stale window reply is dropped. Mirrors
++    // the role of UI/Qt/PagePrompts.cpp wiring UI/Qt/PasskeyPopover.
++    //
++    // NB on Haiku this build has no WebAuthn transport: PlatformAuthenticatorBackend::create() returns null (no
++    // browser-kept passkey store), BluetoothAdvertScanner::is_supported() is false (no hybrid/QR) and there is no
++    // FidoHIDDevice (no USB security key). So on_request_security_key_prompt / on_update_phone_prompt do not fire here
++    // today; the engine surfaces on_show_passkey_message / on_dismiss_passkey_prompt instead. The steps are wired in
++    // full so the prompt is complete the moment any transport lands.
++    m_view->on_request_passkey_choice = [this](WebView::PasskeyChoiceKind kind, String const& rp_id, Vector<Utf16String> const& options, WebView::PasskeyChoiceCallback on_choice) {
++        auto serial = ++m_passkey_step_serial;
++        m_passkey_on_choice = move(on_choice);
++        m_passkey_on_security_key_cancel = nullptr;
++        m_passkey_on_pin = nullptr;
++        BMessage message(kMsgShowPasskeyChoice);
++        message.AddUInt64("req", serial);
++        message.AddInt32("kind", static_cast<int32>(kind));
++        message.AddString("rp", rp_id.to_byte_string().characters());
++        for (auto const& option : options)
++            message.AddString("opt", option.to_utf8().to_byte_string().characters());
++        send(message);
++    };
++
++    // The security-key / phone (hybrid) step. Its callback fires only when the user cancels; a successful touch or
++    // phone tap is reported to the engine out of band, which then advances or ends the ceremony.
++    m_view->on_request_security_key_prompt = [this](WebView::SecurityKeyPromptKind kind, String const& rp_id, ReadonlyBytes qr_code, Function<void()> on_cancel) {
++        auto serial = ++m_passkey_step_serial;
++        m_passkey_on_security_key_cancel = move(on_cancel);
++        m_passkey_on_choice = nullptr;
++        m_passkey_on_pin = nullptr;
++        BMessage message(kMsgShowPasskeySecurityKey);
++        message.AddUInt64("req", serial);
++        message.AddInt32("kind", static_cast<int32>(kind));
++        message.AddString("rp", rp_id.to_byte_string().characters());
++        if (!qr_code.is_empty())
++            message.AddData("qr", B_RAW_TYPE, qr_code.data(), qr_code.size());
++        send(message);
++    };
++
++    // How far the phone side of the security-key step is. No answer; it only updates the open prompt.
++    m_view->on_update_phone_prompt = [this](WebView::PhonePromptState state) {
++        BMessage message(kMsgUpdatePasskeyPhone);
++        message.AddInt32("state", static_cast<int32>(state));
++        send(message);
++    };
++
++    // The PIN of a security key, or of the passkeys the browser keeps. The answer is the PIN, or nothing on cancel.
++    m_view->on_request_pin = [this](WebView::PinPromptReason reason, String const& rp_id, Function<void(Optional<String>)> on_pin) {
++        auto serial = ++m_passkey_step_serial;
++        m_passkey_on_pin = move(on_pin);
++        m_passkey_on_choice = nullptr;
++        m_passkey_on_security_key_cancel = nullptr;
++        BMessage message(kMsgShowPasskeyPin);
++        message.AddUInt64("req", serial);
++        message.AddInt32("reason", static_cast<int32>(reason));
++        message.AddString("rp", rp_id.to_byte_string().characters());
++        send(message);
++    };
++
++    // A terminal message the user reads (e.g. "this computer cannot use a security key"). No answer owed.
++    m_view->on_show_passkey_message = [this](WebView::PasskeyMessage passkey_message, String const& rp_id) {
++        BMessage message(kMsgShowPasskeyMessage);
++        message.AddInt32("message", static_cast<int32>(passkey_message));
++        message.AddString("rp", rp_id.to_byte_string().characters());
++        send(message);
++    };
++
++    // The ceremony ended or moved on without the user: take the prompt away and drop any unanswered callback. The
++    // engine has already finished the step, so nothing is settled here.
++    m_view->on_dismiss_passkey_prompt = [this] {
++        m_passkey_on_choice = nullptr;
++        m_passkey_on_security_key_cancel = nullptr;
++        m_passkey_on_pin = nullptr;
++        BMessage message(kMsgDismissPasskeyPrompt);
++        send(message);
++    };
+ }
+ 
+ // Build a native context menu from one WebView::ContextMenuRequest and hand it to the window (issue #12). The engine
+@@ -1279,4 +1359,39 @@ void Tab::reset_site_permissions()
+     m_view->reset_site_permissions(origin);
+ }
+ 
++// The window's passkey choice step was answered (issue #52). Settle the engine's parked choice callback with the
++// chosen option index, or nothing when the user declined / kept typing. A serial other than the current step's means
++// the engine already moved the ceremony on, so the answer is dropped.
++void Tab::passkey_choice_closed(u64 serial, bool has_index, u32 index)
++{
++    VERIFY(Application::is_core_thread());
++    if (serial != m_passkey_step_serial || !m_passkey_on_choice)
++        return;
++    auto callback = move(m_passkey_on_choice);
++    m_passkey_on_choice = nullptr;
++    callback(has_index ? Optional<u32> { index } : Optional<u32> {});
++}
++
++// The window's security-key / phone step was cancelled by the user. Its callback takes no value.
++void Tab::passkey_security_key_cancelled(u64 serial)
++{
++    VERIFY(Application::is_core_thread());
++    if (serial != m_passkey_step_serial || !m_passkey_on_security_key_cancel)
++        return;
++    auto callback = move(m_passkey_on_security_key_cancel);
++    m_passkey_on_security_key_cancel = nullptr;
++    callback();
++}
++
++// The window's PIN step was answered: the typed PIN, or nothing on cancel.
++void Tab::passkey_pin_closed(u64 serial, bool has_pin, String pin)
++{
++    VERIFY(Application::is_core_thread());
++    if (serial != m_passkey_step_serial || !m_passkey_on_pin)
++        return;
++    auto callback = move(m_passkey_on_pin);
++    m_passkey_on_pin = nullptr;
++    callback(has_pin ? Optional<String> { move(pin) } : Optional<String> {});
++}
++
+ }
+diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
+index 28fd7d6e3b1..7a85aebe156 100644
+--- a/UI/Haiku/Tab.h
++++ b/UI/Haiku/Tab.h
+@@ -116,6 +116,15 @@ public:
+     void set_site_permission_decision(i32 name, i32 decision);
+     void reset_site_permissions();
+ 
++    // WebAuthn passkey ceremony replies (issue #52), posted back from the window's PasskeyWindow (post_to_tab). Each
++    // carries the step serial the window was shown with; a serial that is not the current step's is ignored, so an
++    // answer the user gives after the engine moved the ceremony on does not settle the new step. passkey_choice_closed
++    // answers the choice step (has_index false = the user chose none / kept typing); passkey_security_key_cancelled
++    // answers the security-key step (its callback fires only on cancel); passkey_pin_closed answers the PIN step.
++    void passkey_choice_closed(u64 serial, bool has_index, u32 index);
++    void passkey_security_key_cancelled(u64 serial);
++    void passkey_pin_closed(u64 serial, bool has_pin, String pin);
++
+ private:
+     enum class DialogType : u8 {
+         None,
+@@ -193,6 +202,16 @@ private:
+     };
+     HashMap<u64, PendingPermissionPrompt> m_pending_permission_prompts;
+     u64 m_next_permission_prompt_id { 1 };
++
++    // The one WebAuthn ceremony in flight on this tab (issue #52). The engine runs at most one ceremony per view at a
++    // time (AuthenticatorManager m_ceremonies_with_user), so a single slot holds the current step's parked callback.
++    // m_passkey_step_serial names the step currently shown; it is bumped for each new step and carried to the window
++    // and back. Exactly one of the callbacks is set at a time (the active step); on_dismiss_passkey_prompt clears them
++    // without answering (the engine ended the ceremony itself).
++    u64 m_passkey_step_serial { 0 };
++    WebView::PasskeyChoiceCallback m_passkey_on_choice;
++    Function<void()> m_passkey_on_security_key_cancel;
++    Function<void(Optional<String>)> m_passkey_on_pin;
+ };
+ 
+ }
