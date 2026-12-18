@@ -34,11 +34,3 @@ Branch: catchup/release-2. PR: #86 (into catchup/2026.51.1). Box: i-0c3e6edc0d66
   about:extensions (which lists profile-installed extensions) shows none. A clean demo needs the
   "Install from file..." GUI flow (file picker) + a live ad page.
 - #622 byte measurement: owned by a separate group on another box (per coordinator).
-
----
-
-## #622 release gate (from PR #87)
-
-# gate-622 STATUS — DONE
-Result: FAIL. new-ON exceeds rev9 baseline on both metrics (scroll 660KB vs 302KB/notch; key 424KB vs 3.8KB).
-No visual artifacts. See 622-gate.md + 622/*.png. Boxes terminated at end.
