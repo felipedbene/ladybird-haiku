@@ -20,10 +20,10 @@ index c44818c7df..b8763fab11 100644
      message(FATAL_ERROR "UI Framework selection must declare a ladybird target")
 diff --git a/UI/Haiku/Application.cpp b/UI/Haiku/Application.cpp
 new file mode 100644
-index 0000000000..f2bc9cfcf9
+index 0000000000..18bb83085d
 --- /dev/null
 +++ b/UI/Haiku/Application.cpp
-@@ -0,0 +1,689 @@
+@@ -0,0 +1,691 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -182,7 +182,9 @@ index 0000000000..f2bc9cfcf9
 +    // Autocomplete emits its local history/bookmark suggestions as Final instead of waiting for a remote reply
 +    // that never comes. Tracked for #7. Deferred to avoid re-entering the caller.
 +    Core::deferred_invoke([on_response = move(on_response)]() mutable {
-+        on_response(WebView::AutocompleteHost::RemoteResponse { .had_network_error = true });
++        WebView::AutocompleteHost::RemoteResponse response;
++        response.had_network_error = true;
++        on_response(move(response));
 +    });
 +    return [] { };
 +}
