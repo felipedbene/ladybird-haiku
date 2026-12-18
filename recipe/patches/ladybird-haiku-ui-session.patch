@@ -1,0 +1,376 @@
+diff --git a/UI/Haiku/Application.cpp b/UI/Haiku/Application.cpp
+index 18bb830..c08036c 100644
+--- a/UI/Haiku/Application.cpp
++++ b/UI/Haiku/Application.cpp
+@@ -8,9 +8,11 @@
+ #include <LibCore/Process.h>
+ #include <LibCore/System.h>
+ #include <AK/LexicalPath.h>
++#include <LibDatabase/Database.h>
+ #include <LibWebView/AutocompleteService.h>
+ #include <LibWebView/BrowsingSession.h>
+ #include <LibWebView/FaviconStore.h>
++#include <LibWebView/TabDiscarder.h>
+ #include <LibWebView/FileDownloader.h>
+ #include <LibWebView/Profile.h>
+ #include <LibWebView/ProcessManager.h>
+@@ -137,19 +139,76 @@ ErrorOr<void> Application::create_stores()
+     // WebView::Application::initialize() has already resolved profile().paths() and created settings() (it still
+     // does both without a Hub at the tag -- Libraries/LibWebView/Application.cpp create_profile()/m_settings).
+     //
+-    // In-memory FaviconStore and SessionStore for now: the SQL-backed variants need LibDatabase on Haiku arm64
+-    // (cross-group request C1) and the full persistent session restore is #55. The BookmarkStore still persists
+-    // to Bookmarks.json on disk, so the #7 bookmarks flows (including relaunch persistence) keep working.
++    // In-memory FaviconStore for now (#7). The BookmarkStore persists to Bookmarks.json on disk.
+     m_favicon_store = WebView::FaviconStore::create();
+     auto bookmarks_path = LexicalPath::join(profile().paths().config, "Bookmarks.json"sv).string();
+     m_bookmark_store = make<BookmarkStore>(BookmarkStore::create(bookmarks_path, *m_favicon_store));
+-    m_session_store = SessionStore::create();
+-    // Autocomplete history/bookmark index for the omnibox (AutocompleteHost). In-memory for now (no history dir),
+-    // matching the in-memory stores above; remote suggestions are not fetched yet (see fetch_remote_suggestions).
++
++    // Persistent, LibDatabase/SQLite-backed SessionStore (#55). Open Session.db under the profile data dir, migrate
++    // its schema, then let SessionStore recover the windows and tabs the last run left behind. Everything policy:
++    // bring whole windows back. Any failure (no data dir, SQLite error) falls back to the in-memory store so a
++    // broken database can never stop the browser from launching -- the session just is not restored.
++    auto persistent_session_store = [&]() -> ErrorOr<NonnullOwnPtr<SessionStore>> {
++        auto database = TRY(Database::Database::create(profile().paths().data, "Session"sv, { .foreign_keys = Database::Database::ForeignKeys::Yes }));
++        TRY(SessionStore::migrate_schema(*database));
++        auto store = TRY(SessionStore::create(*database, SessionLaunchPolicy::Everything));
++        m_session_database = move(database);
++        return store;
++    }();
++    if (persistent_session_store.is_error()) {
++        dbgln("Ladybird(Haiku): could not open the persistent session store ({}); sessions will not be restored this run", persistent_session_store.error());
++        m_session_database = nullptr;
++        m_session_store = SessionStore::create();
++    } else {
++        m_session_store = persistent_session_store.release_value();
++    }
++
++    // Tab discarding under memory pressure (#55). Constructing it registers the singleton and starts its check
++    // timer. It only acts on views that support discarding; the Haiku view does not yet (cross-group request to
++    // wg:chrome), so this is inert until that lands, but the plumbing (hidden-tab hook in WindowModel) is in place.
++    m_tab_discarder = make<WebView::TabDiscarder>();
++
++    // Autocomplete history/bookmark index for the omnibox (AutocompleteHost). In-memory for now (no history dir);
++    // remote suggestions are not fetched yet (see fetch_remote_suggestions).
+     m_autocomplete_service = make<WebView::AutocompleteService>(Core::EventLoop::current(), OptionalNone {});
+     return {};
+ }
+ 
++// Startup session restore (#55). SessionStore::create() already recovered the last run's windows/tabs into the
++// store and built a launch plan; take it and recreate each window with its tabs, adopting the recovered session ids
++// (WindowModel::create_restored / adopt_restored_tab) so no duplicate rows are written. Returns whether any window
++// was restored, so main() only opens a default window when there was nothing to bring back.
++bool Application::restore_session()
++{
++    VERIFY(is_core_thread());
++    if (!m_session_store)
++        return false;
++    auto launch_plan = m_session_store->take_launch_plan();
++    if (launch_plan.is_empty())
++        return false;
++
++    size_t restored_windows = 0;
++    for (auto const& planned_window : launch_plan) {
++        if (planned_window.tabs.is_empty())
++            continue;
++        auto id = m_next_window_id++;
++        auto model = WindowModel::create_restored(id, WebView::IsPrivate::No, planned_window.window_id, planned_window.geometry);
++        auto& model_ref = *model;
++        m_windows.set(id, move(model));
++        m_window_activation_order.append(id);
++
++        auto active_tab_index = planned_window.active_tab_index;
++        for (size_t i = 0; i < planned_window.tabs.size(); ++i) {
++            auto const& planned_tab = planned_window.tabs[i];
++            auto activate = static_cast<i64>(i) == active_tab_index ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No;
++            model_ref.adopt_restored_tab(planned_tab.tab_id, planned_tab.url, activate);
++        }
++        model_ref.show();
++        ++restored_windows;
++    }
++    return restored_windows > 0;
++}
++
+ Function<void()> Application::fetch_remote_suggestions(WebView::SearchEngine const&, String const&, WebView::IsPrivate, Function<void(WebView::AutocompleteHost::RemoteResponse)> on_response)
+ {
+     // No RequestServer-backed remote suggestion fetch on Haiku yet. Complete with a network-error response so
+@@ -382,6 +441,10 @@ void Application::quit_confirmed()
+     // Before the windows close, or the session is persisted as "closed windows". The session store moved from
+     // WebView::Application's BrowsingSession onto the UI at the tag; it is now reached through session_store().
+     session_store(WebView::IsPrivate::No).application_quitting();
++    // Record this as a clean exit (#55): resets the consecutive-unclean-exit counter that otherwise, after two
++    // crashes in a row, makes startup recovery stop restoring. Only this normal quit path records it; a crash or
++    // kill never reaches here, so the next launch still recovers the open windows left on disk.
++    session_store(WebView::IsPrivate::No).mark_clean_exit();
+ 
+     if (m_windows.is_empty()) {
+         begin_shutdown();
+diff --git a/UI/Haiku/Application.h b/UI/Haiku/Application.h
+index a79a001..2584da9 100644
+--- a/UI/Haiku/Application.h
++++ b/UI/Haiku/Application.h
+@@ -18,11 +18,20 @@
+ #include <LibWebView/ExternalURLHandler.h>
+ #include <LibWebView/FaviconStore.h>
+ #include <LibWebView/Forward.h>
++#include <LibDatabase/Forward.h>
+ #include <UI/Haiku/BookmarkStore.h>
+ #include <UI/Haiku/SessionStore.h>
+ 
+ #include <OS.h>
+ 
++namespace Database {
++class Database;
++}
++
++namespace WebView {
++class TabDiscarder;
++}
++
+ namespace Ladybird {
+ 
+ class DownloadManager;
+@@ -82,6 +91,9 @@ public:
+     // WebView::Application into the UI; see UI/Qt/Application). create_stores() builds them once, after
+     // WebView::Application::initialize() has resolved profile().paths(), and must run before the first window.
+     ErrorOr<void> create_stores();
++    // [C] Startup session restore (#55): reopen the windows and tabs the persistent store recovered from the last
++    // run. Returns true when at least one window was restored, so main() can skip opening the default window.
++    bool restore_session();
+     static BookmarkStore& bookmark_store() { return *static_cast<Application&>(the()).m_bookmark_store; }
+     // The windows and tabs each kind of window keeps for the next run (private windows keep nothing).
+     static SessionStore& session_store(WebView::IsPrivate);
+@@ -162,16 +174,22 @@ private:
+     sem_id m_be_application_ready { -1 };
+     status_t m_be_application_status { B_NO_INIT };
+ 
+-    // UI-owned stores (moved out of WebView::Application at upstream 2026.51.1). The persistent, SQL-backed
+-    // SessionStore variant and the favicon/history SQL stores are deferred to #55 (and gated on LibDatabase on
+-    // Haiku, cross-group request C1): create_stores() uses the in-memory SessionStore/FaviconStore for now.
+-    // The BookmarkStore persists to Bookmarks.json independently of SQL.
++    // UI-owned stores (moved out of WebView::Application at upstream 2026.51.1). The SessionStore is now the
++    // persistent, LibDatabase/SQLite-backed variant (#55): create_stores() opens Session.db under the profile's
++    // data dir and SessionStore recovers the last run from it; it falls back to the in-memory variant if the
++    // database cannot be opened. The private-window store is always the in-memory variant (keeps nothing). The
++    // FaviconStore/history SQL stores stay in-memory for now (#7). The BookmarkStore persists to Bookmarks.json.
+     OwnPtr<WebView::AutocompleteService> m_autocomplete_service;
+     OwnPtr<WebView::FaviconStore> m_favicon_store;
+     OwnPtr<WebView::FaviconStore> m_private_favicon_store;
+     OwnPtr<BookmarkStore> m_bookmark_store;
++    RefPtr<Database::Database> m_session_database;
+     OwnPtr<SessionStore> m_session_store;
+     OwnPtr<SessionStore> m_private_session_store;
++    // Tab discarding (#55): watches for memory pressure and discards hidden tabs. The actual page teardown needs
++    // the view to support discarding (WebViewBridge override, cross-group request to wg:chrome); until then this
++    // runs harmlessly inert.
++    OwnPtr<WebView::TabDiscarder> m_tab_discarder;
+ 
+     OwnPtr<DownloadManager> m_download_manager;
+     HashMap<u64, NonnullOwnPtr<WindowModel>> m_windows;
+diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
+index 798956e..113dc72 100644
+--- a/UI/Haiku/Tab.cpp
++++ b/UI/Haiku/Tab.cpp
+@@ -136,7 +136,12 @@ void Tab::send(BMessage& message)
+ void Tab::install_view_callbacks()
+ {
+     m_view->on_title_change = [this](Utf16String const&) { publish_title(); };
+-    m_view->on_url_change = [this](URL::URL const&) { publish_url(); publish_title(); };
++    m_view->on_url_change = [this](URL::URL const& url) {
++        publish_url();
++        publish_title();
++        // Session persistence (#55): keep this tab's saved URL current so a relaunch restores where it is now.
++        m_model.note_tab_url_changed(m_id, url);
++    };
+     // Back/forward enablement is now plain state on the view (can_navigate_back/forward), not an observable Action,
+     // so republish it whenever loading state changes rather than from a per-Action observer.
+     m_view->on_loading_state_change = [this](bool) { publish_loading_state(); publish_navigation_state(); };
+diff --git a/UI/Haiku/WindowModel.cpp b/UI/Haiku/WindowModel.cpp
+index 5839735..1841f90 100644
+--- a/UI/Haiku/WindowModel.cpp
++++ b/UI/Haiku/WindowModel.cpp
+@@ -10,6 +10,7 @@
+ #include <LibURL/URL.h>
+ #include <AK/HashMap.h>
+ #include <LibWebView/BrowsingSession.h>
++#include <LibWebView/TabDiscarder.h>
+ #include <UI/Haiku/Application.h>
+ #include <UI/Haiku/SessionStore.h>
+ #include <UI/Haiku/BrowserWindow.h>
+@@ -26,21 +27,41 @@ static Gfx::IntSize default_viewport_size() { return { 1024, 700 }; }
+ 
+ NonnullOwnPtr<WindowModel> WindowModel::create(u64 id, WebView::IsPrivate is_private)
+ {
+-    return adopt_own(*new WindowModel(id, is_private));
++    return adopt_own(*new WindowModel(id, is_private, {}, {}));
+ }
+ 
+-WindowModel::WindowModel(u64 id, WebView::IsPrivate is_private)
++NonnullOwnPtr<WindowModel> WindowModel::create_restored(u64 id, WebView::IsPrivate is_private, SessionWindowId session_window_id, Optional<SessionWindowGeometry> geometry)
++{
++    return adopt_own(*new WindowModel(id, is_private, session_window_id, geometry));
++}
++
++static BRect window_frame_for(Optional<SessionWindowGeometry> const& geometry)
++{
++    // Default placement, matching the non-restore path, when the saved frame is unusable.
++    BRect frame(80, 60, 80 + default_viewport_size().width() - 1, 60 + default_viewport_size().height() + 60);
++    if (geometry.has_value() && geometry->width > 0 && geometry->height > 0) {
++        frame.Set(geometry->x, geometry->y, geometry->x + geometry->width - 1, geometry->y + geometry->height - 1);
++    }
++    return frame;
++}
++
++WindowModel::WindowModel(u64 id, WebView::IsPrivate is_private, Optional<SessionWindowId> adopted_session_window_id, Optional<SessionWindowGeometry> geometry)
+     : m_id(id)
+     , m_is_private(is_private)
+ {
+     VERIFY(Application::is_core_thread());
+     // Constructing a BWindow off its own thread is the normal Haiku pattern (apps build windows on the main thread
+     // before Run()). Its looper thread starts in Show().
+-    auto* window = new BrowserWindow(BRect(80, 60, 80 + default_viewport_size().width() - 1, 60 + default_viewport_size().height() + 60), id, is_private == WebView::IsPrivate::Yes);
++    auto* window = new BrowserWindow(window_frame_for(geometry), id, is_private == WebView::IsPrivate::Yes);
+     m_window = BMessenger(window);
+     m_window_for_show = window;
+ 
+-    register_with_session_store();
++    // Restore path (#55): adopt the recovered SessionWindowId so the store keeps the row it recovered rather than
++    // opening a second window. Normal path: register for a fresh id.
++    if (adopted_session_window_id.has_value())
++        m_session_window_id = adopted_session_window_id;
++    else
++        register_with_session_store();
+ }
+ 
+ SessionStore& WindowModel::session_store()
+@@ -180,6 +201,51 @@ Tab& WindowModel::new_tab_from_url(URL::URL const& url, Web::HTML::ActivateTab a
+     return tab;
+ }
+ 
++// Startup session restore (#55). Mirrors create_new_tab, but instead of registering a fresh tab with the store
++// (register_tab_with_session_store -> tab_opened), it adopts the SessionTabId the store recovered for this tab, so
++// the recovered row is reused, and then navigates to the saved URL. on_url_change then refreshes the row through
++// note_tab_url_changed as the page loads.
++Tab& WindowModel::adopt_restored_tab(SessionTabId session_tab_id, URL::URL const& url, Web::HTML::ActivateTab activate_tab)
++{
++    VERIFY(Application::is_core_thread());
++    auto viewport = default_viewport_size();
++    if (auto* current = current_tab())
++        viewport = current->view().viewport();
++
++    auto tab = make<Tab>(*this, s_next_tab_id++, viewport, OptionalNone {});
++    auto& tab_ref = *tab;
++    m_tabs.append(move(tab));
++
++    // Adopt the recovered id rather than opening a new one.
++    m_session_tab_ids.set(tab_ref.id(), session_tab_id);
++
++    // Hand the window one reference to the shared surface, adopted by the PageView on arrival.
++    auto surface = tab_ref.view().surface_ref();
++    surface->ref();
++    BMessage message(kMsgTabAdded);
++    message.AddUInt64("tab", tab_ref.id());
++    message.AddUInt64("view", tab_ref.view().view_id());
++    message.AddPointer("surface", surface.ptr());
++    if (!m_window.IsValid() || m_window.SendMessage(&message) != B_OK)
++        surface->unref();
++
++    tab_ref.view().load_from_browser_ui(url);
++
++    if (activate_tab == Web::HTML::ActivateTab::Yes || !m_current_tab_id.has_value())
++        this->activate_tab(tab_ref.id());
++    return tab_ref;
++}
++
++void WindowModel::note_tab_url_changed(u64 tab_id, URL::URL const& url)
++{
++    auto session_tab_id = m_session_tab_ids.get(tab_id);
++    if (!session_tab_id.has_value())
++        return;
++    // History is left empty here: the saved URL is enough to bring the tab back. update_tab_state coalesces and the
++    // store flushes on its timer and on application_quitting(), so the latest URL is on disk by the next launch.
++    session_store().update_tab_state({ .tab_id = *session_tab_id, .history = {}, .url = url });
++}
++
+ void WindowModel::show_history()
+ {
+     VERIFY(Application::is_core_thread());
+@@ -192,8 +258,12 @@ void WindowModel::activate_tab(u64 tab_id)
+     auto* tab = this->tab(tab_id);
+     if (!tab)
+         return;
+-    if (auto* previous = current_tab(); previous && previous != tab)
++    if (auto* previous = current_tab(); previous && previous != tab) {
+         previous->view().set_system_visibility_state(Web::HTML::VisibilityState::Hidden);
++        // Tab discarding (#55): a tab just became hidden, so rearm the discarder's check (it stops its timer when no
++        // tab is hidden). No-op when no discarder exists, e.g. headless.
++        WebView::TabDiscarder::did_hide_a_tab();
++    }
+     m_current_tab_id = tab_id;
+     tab->view().set_system_visibility_state(Web::HTML::VisibilityState::Visible);
+ 
+diff --git a/UI/Haiku/WindowModel.h b/UI/Haiku/WindowModel.h
+index e053142..bf8f1b4 100644
+--- a/UI/Haiku/WindowModel.h
++++ b/UI/Haiku/WindowModel.h
+@@ -35,6 +35,9 @@ public:
+     AK_ALLOC_WITH_KMALLOC;
+ 
+     static NonnullOwnPtr<WindowModel> create(u64 id, WebView::IsPrivate = WebView::IsPrivate::No);
++    // Startup session restore (#55): build a window that adopts the SessionWindowId recovered from the persistent
++    // store instead of calling window_opened() for a fresh one, so the recovered rows are reused, not duplicated.
++    static NonnullOwnPtr<WindowModel> create_restored(u64 id, WebView::IsPrivate, SessionWindowId, Optional<SessionWindowGeometry> = {});
+     ~WindowModel();
+ 
+     u64 id() const { return m_id; }
+@@ -50,6 +53,14 @@ public:
+     Tab& create_new_tab(Web::HTML::ActivateTab, Optional<WebView::CanonicalTraversable&> = {});
+     Tab& new_tab_from_url(URL::URL const&, Web::HTML::ActivateTab);
+ 
++    // Startup session restore (#55): recreate a tab that adopts the SessionTabId recovered from the persistent
++    // store (so no new tab_opened() row is written) and navigates to its saved URL.
++    Tab& adopt_restored_tab(SessionTabId, URL::URL const&, Web::HTML::ActivateTab);
++
++    // Session persistence (#55): the tab's URL changed, so update its row in the session store. Looks up the
++    // tab's SessionTabId; a no-op for a window that never registered (private windows still persist in-memory).
++    void note_tab_url_changed(u64 tab_id, URL::URL const&);
++
+     // Open the browsing-history page (about:history, the LibWebView HistoryUI WebUI). Reuses an open
+     // about:history tab if one exists, otherwise opens a new one -- as WebView::Application does for the
+     // same command (Application.cpp:2592-2593). [C] only.
+@@ -71,7 +82,9 @@ public:
+     void for_each_tab(Function<void(Tab&)>) const;
+ 
+ private:
+-    explicit WindowModel(u64 id, WebView::IsPrivate);
++    // adopted_session_window_id set => restore path: adopt the id and skip window_opened(). geometry, when present,
++    // sizes the window to its saved frame.
++    WindowModel(u64 id, WebView::IsPrivate, Optional<SessionWindowId> adopted_session_window_id, Optional<SessionWindowGeometry> geometry);
+ 
+     Optional<size_t> index_of(u64 tab_id) const;
+     void finish_close();
+diff --git a/UI/Haiku/main.cpp b/UI/Haiku/main.cpp
+index 0266155..c476d79 100644
+--- a/UI/Haiku/main.cpp
++++ b/UI/Haiku/main.cpp
+@@ -130,7 +130,16 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
+     // browser_options.urls is never empty: about:newtab by default, about:welcome prepended on first run.
+     // Geolocation no longer has a Settings::set_geolocation_enabled toggle; the engine routes to the provider
+     // installed above because Application::should_use_os_geolocation() returns false on Haiku.
+-    app->new_window(browser_options.urls);
++    //
++    // Session restore (#55): on a plain launch (the only URLs are the default about: pages) bring back the windows
++    // and tabs the last run left behind. When the launch carries explicit page URLs (a file/URL opened from Tracker
++    // or the command line), honor those and do not restore.
++    auto launched_with_explicit_urls = browser_options.urls.size() != 1 || browser_options.urls[0].scheme() != "about"sv;
++    bool restored = false;
++    if (!launched_with_explicit_urls)
++        restored = app->restore_session();
++    if (!restored)
++        app->new_window(browser_options.urls);
+ 
+     // Earlier crash reports stay in the CrashReportStore. Qt presents them in a widget overlay on the first tab
+     // (UI/Qt/main.cpp:145-154, WebContentView::show_earlier_crash_reports); this front end has no review panel yet,
