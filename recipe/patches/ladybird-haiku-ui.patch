@@ -1,26 +1,3 @@
-diff --git a/Libraries/LibWebView/Process.cpp b/Libraries/LibWebView/Process.cpp
-index dcd5cf10e6..d6dc56f707 100644
---- a/Libraries/LibWebView/Process.cpp
-+++ b/Libraries/LibWebView/Process.cpp
-@@ -544,12 +544,17 @@ ErrorOr<Core::SocketHandle> Process::create_ipc_socket(ByteString const& socket_
-     TRY(Core::System::fcntl(socket.fd(), F_SETFD, FD_CLOEXEC));
- #    endif
- 
--#    if !defined(AK_OS_BSD_GENERIC) && !defined(AK_OS_GNU_HURD)
-+#    if !defined(AK_OS_BSD_GENERIC) && !defined(AK_OS_GNU_HURD) && !defined(AK_OS_HAIKU)
-     TRY(Core::System::fchmod(socket.fd(), 0600));
- #    endif
- #endif
- 
-     TRY(Core::System::bind(socket.native(), reinterpret_cast<sockaddr*>(&*socket_address_un), sizeof(*socket_address_un)));
-+#if defined(AK_OS_HAIKU)
-+    // Haiku refuses fchmod() on a socket descriptor (B_NOT_SUPPORTED), so restrict the bound socket node itself,
-+    // before listen() lets anyone connect.
-+    TRY(Core::System::chmod(socket_path, 0600));
-+#endif
-     TRY(Core::System::listen(socket.native(), 16));
- 
-     return socket;
 diff --git a/UI/CMakeLists.txt b/UI/CMakeLists.txt
 index c44818c7df..b8763fab11 100644
 --- a/UI/CMakeLists.txt
@@ -1689,10 +1666,10 @@ index 0000000000..ade8bb74cb
 +}
 diff --git a/UI/Haiku/Bookmarks.cpp b/UI/Haiku/Bookmarks.cpp
 new file mode 100644
-index 0000000000..831e7a9a52
+index 0000000000..2b5da34921
 --- /dev/null
 +++ b/UI/Haiku/Bookmarks.cpp
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,150 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -1809,7 +1786,8 @@ index 0000000000..831e7a9a52
 +void serialize_bookmarks_into(BMessage& message)
 +{
 +    serialize_items(message, Application::bookmark_store().root_items(), 0);
-+    message.AddBool("bar_visible", WebView::Application::settings().appearance().show_bookmarks_bar);
++    // Upstream 2026.51.1 made show_bookmarks_bar a ShowBookmarksBar enum; the Haiku chrome treats it as a visible toggle.
++    message.AddBool("bar_visible", WebView::Application::settings().appearance().show_bookmarks_bar != WebView::ShowBookmarksBar::Never);
 +}
 +
 +void bookmark_add(BString url, BString title)
@@ -1837,7 +1815,7 @@ index 0000000000..831e7a9a52
 +void set_bookmarks_bar_visible(bool visible)
 +{
 +    auto appearance = WebView::Application::settings().appearance();
-+    appearance.show_bookmarks_bar = visible;
++    appearance.show_bookmarks_bar = visible ? WebView::ShowBookmarksBar::Always : WebView::ShowBookmarksBar::Never;
 +    WebView::Application::settings().set_appearance(appearance);
 +}
 +
@@ -13718,10 +13696,10 @@ index 0000000000..5ad596b624
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000000..be50f686b5
+index 0000000000..87f4d4de08
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,1167 @@
+@@ -0,0 +1,1166 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -13734,7 +13712,6 @@ index 0000000000..be50f686b5
 +#include <AK/Utf16String.h>
 +#include <LibCore/EventLoop.h>
 +#include <LibGfx/Bitmap.h>
-+#include <LibJS/ConsoleLogLevel.h>
 +#include <LibWebCommon/HTML/FileFilter.h>
 +#include <LibWebCommon/HTML/SelectedFile.h>
 +#include <LibWebCommon/WebView/ConsoleOutput.h>
@@ -13767,21 +13744,21 @@ index 0000000000..be50f686b5
 +namespace {
 +
 +// Lower-case severity label for the console window. Mirrors the console spec's "levels" (LibJS/ConsoleLogLevel.h).
-+static char const* console_level_name(JS::ConsoleLogLevel level)
++static char const* console_level_name(WebView::ConsoleLogLevel level)
 +{
 +    switch (level) {
-+    case JS::ConsoleLogLevel::Debug:
++    case WebView::ConsoleLogLevel::Debug:
 +        return "debug";
-+    case JS::ConsoleLogLevel::Info:
-+    case JS::ConsoleLogLevel::Dir:
-+    case JS::ConsoleLogLevel::DirXML:
++    case WebView::ConsoleLogLevel::Info:
++    case WebView::ConsoleLogLevel::Dir:
++    case WebView::ConsoleLogLevel::DirXML:
 +        return "info";
-+    case JS::ConsoleLogLevel::Warn:
++    case WebView::ConsoleLogLevel::Warn:
 +        return "warn";
-+    case JS::ConsoleLogLevel::Error:
-+    case JS::ConsoleLogLevel::Assert:
++    case WebView::ConsoleLogLevel::Error:
++    case WebView::ConsoleLogLevel::Assert:
 +        return "error";
-+    case JS::ConsoleLogLevel::Trace:
++    case WebView::ConsoleLogLevel::Trace:
 +        return "trace";
 +    default:
 +        return "log";
@@ -15999,10 +15976,10 @@ index 0000000000..4d8739292f
 +}
 diff --git a/UI/Haiku/WebViewBridge.cpp b/UI/Haiku/WebViewBridge.cpp
 new file mode 100644
-index 0000000000..a706f33045
+index 0000000000..4499710c32
 --- /dev/null
 +++ b/UI/Haiku/WebViewBridge.cpp
-@@ -0,0 +1,409 @@
+@@ -0,0 +1,411 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -16054,7 +16031,7 @@ index 0000000000..a706f33045
 +    auto theme = MUST(Gfx::load_system_theme(theme_path.string()));
 +    Gfx::Palette palette(Gfx::PaletteImpl::create_with_anonymous_buffer(theme));
 +    palette.set_color(Gfx::ColorRole::Link, to_gfx_color(ui_color(B_LINK_TEXT_COLOR)));
-+    palette.set_color(Gfx::ColorRole::VisitedLink, to_gfx_color(ui_color(B_LINK_VISITED_COLOR)));
++    // Upstream 2026.51.1 dropped Gfx::ColorRole::VisitedLink; the engine no longer takes a visited-link palette color.
 +    palette.set_color(Gfx::ColorRole::Selection, to_gfx_color(ui_color(B_LIST_SELECTED_BACKGROUND_COLOR)));
 +    palette.set_flag(Gfx::FlagRole::IsDark, dark);
 +    return theme;
@@ -16326,8 +16303,10 @@ index 0000000000..a706f33045
 +        return B_CURSOR_ID_PROGRESS;
 +    case Gfx::StandardCursor::Disallowed:
 +        return B_CURSOR_ID_NOT_ALLOWED;
-+    case Gfx::StandardCursor::Zoom:
++    case Gfx::StandardCursor::ZoomIn:
 +        return B_CURSOR_ID_ZOOM_IN;
++    case Gfx::StandardCursor::ZoomOut:
++        return B_CURSOR_ID_ZOOM_OUT;
 +    case Gfx::StandardCursor::Eyedropper: // no Haiku eyedropper cursor; Qt falls back to the arrow too (cpp:1541-1545)
 +    case Gfx::StandardCursor::None:
 +    case Gfx::StandardCursor::Arrow:
@@ -16516,10 +16495,10 @@ index 0000000000..d6faac4396
 +}
 diff --git a/UI/Haiku/WindowModel.cpp b/UI/Haiku/WindowModel.cpp
 new file mode 100644
-index 0000000000..a52e512213
+index 0000000000..5839735124
 --- /dev/null
 +++ b/UI/Haiku/WindowModel.cpp
-@@ -0,0 +1,299 @@
+@@ -0,0 +1,302 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -16696,7 +16675,9 @@ index 0000000000..a52e512213
 +Tab& WindowModel::new_tab_from_url(URL::URL const& url, Web::HTML::ActivateTab activate_tab)
 +{
 +    auto& tab = create_new_tab(activate_tab);
-+    tab.view().load(url);
++    // Upstream 2026.51.1: ViewImplementation::load(URL) was replaced by load(PreparedNavigationDescriptor);
++    // load_from_browser_ui is the URL entry point a chrome uses.
++    tab.view().load_from_browser_ui(url);
 +    return tab;
 +}
 +
@@ -16803,8 +16784,9 @@ index 0000000000..a52e512213
 +    m_closing = true;
 +    while (!m_tabs.is_empty()) {
 +        auto& tab = *m_tabs.last();
-+        auto close = tab.view().prepare_for_immediate_close();
-+        definitely_close_tab(tab.id(), move(close));
++        // Upstream 2026.51.1 made prepare_for_immediate_close() return void (it no longer yields a close continuation).
++        tab.view().prepare_for_immediate_close();
++        definitely_close_tab(tab.id());
 +    }
 +}
 +
@@ -16928,10 +16910,10 @@ index 0000000000..e0531422e7
 +}
 diff --git a/UI/Haiku/main.cpp b/UI/Haiku/main.cpp
 new file mode 100644
-index 0000000000..c4401f72d5
+index 0000000000..02661557b2
 --- /dev/null
 +++ b/UI/Haiku/main.cpp
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,150 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -17042,10 +17024,9 @@ index 0000000000..c4401f72d5
 +    }
 +
 +    auto& browser_process = app->browser_process();
-+    browser_process.on_open_urls = [&](auto const& urls) {
-+        for (auto const& url : urls)
-+            app->open_file(url);
-+    };
++    // Upstream 2026.51.1 dropped BrowserProcess::on_open_urls; a second instance's file/URL opens arrive through
++    // on_new_tab/on_new_window below, and the Haiku Application opens dropped/launched files via its own
++    // B_REFS_RECEIVED handler (Application::open_file).
 +    browser_process.on_new_tab = [&](auto const& urls) {
 +        auto* window = app->active_window_if_any();
 +        if (!window) {
@@ -17056,7 +17037,7 @@ index 0000000000..c4401f72d5
 +            window->new_tab_from_url(urls[i], i == 0 ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No);
 +        window->activate();
 +    };
-+    browser_process.on_new_window = [&](auto const& urls) { app->new_window(urls); };
++    browser_process.on_new_window = [&](auto const& urls, WebView::IsPrivate is_private) { app->new_window(urls, {}, is_private); };
 +
 +    // Upstream 2026.51.1 moved the bookmark/session/favicon stores out of WebView::Application into the UI; build
 +    // them now that initialize() has resolved profile().paths() and before the first window opens.
@@ -17070,7 +17051,7 @@ index 0000000000..c4401f72d5
 +    // Earlier crash reports stay in the CrashReportStore. Qt presents them in a widget overlay on the first tab
 +    // (UI/Qt/main.cpp:145-154, WebContentView::show_earlier_crash_reports); this front end has no review panel yet,
 +    // so it says so on stderr instead of dropping them silently.
-+    if (!browser_options.webdriver_browser_endpoint.has_value() && WebView::CrashReportStore::the().has_pending_reports())
++    if (!browser_options.webdriver_browser_endpoint.has_value() && MUST(WebView::CrashReportStore::the().recover_pending_reports()) > 0)
 +        warnln("Ladybird: earlier crash reports are pending; this front end cannot review them yet");
 +
 +    // Core::EventLoop on this (the team main) thread: the stock path, Application.cpp:2075.
