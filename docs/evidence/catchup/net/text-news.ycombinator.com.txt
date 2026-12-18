@@ -1,0 +1,136 @@
+	Hacker Newsnew | past | comments | ask | show | jobs | submit	login
+
+
+
+1.	
+	Long Live Anna's Archive (murugappan.com)
+	497 points by illo 2 hours ago | 154 comments
+
+2.	
+	GPT‑Live‑1.2 with full-duplex video (openai.com)
+	78 points by ilkkao 28 minutes ago | 15 comments
+
+3.	
+	Contabo got pwned. How bad is it? They'd like to know too (chalmovsky.com)
+	156 points by chalmovsky 2 hours ago | 30 comments
+
+4.	
+	Anthropic's Rattle Language (github.com/anthropics)
+	19 points by guybedo 18 minutes ago | 5 comments
+
+5.	
+	The Future of Libjpeg-Turbo (github.com/libjpeg-turbo)
+	49 points by Y-bar 2 hours ago | 22 comments
+
+6.	
+	Using Apple's foundation models in Wolfram Language sessions (wolfram.com)
+	48 points by antononcube 2 hours ago | 11 comments
+
+7.	
+	Lies, Damned Lies, and AI Benchmarks (hamel.dev)
+	309 points by matt_d 7 hours ago | 130 comments
+
+8.	
+	The Hacker News community in your city (meet.hn)
+	670 points by so-cal-schemer 11 hours ago | 237 comments
+
+9.	
+	NoModem – LTE on a $5 ESP32-S3: no modem chip, no SIM card (github.com/jonathanmuller)
+	483 points by goodburb 10 hours ago | 140 comments
+
+10.	
+	IP address retention by ISPs approved in Germany (bundestag.de)
+	352 points by ratio53 5 hours ago | 262 comments
+
+11.	
+	Ask HN: Should HN have its own /meet page?
+	179 points by sirobg 4 hours ago | 89 comments
+
+12.	
+	Mistral 5 Nano and Flash (mistral.ai)
+	1559 points by terramex 21 hours ago | 369 comments
+
+13.	
+	Bill C-22's passage is a generational mistake (openmedia.org)
+	1592 points by laurex 1 day ago | 451 comments
+
+14.	
+	Trees Before Trees: A Natural History of Billions of Years of Plant Evolution (lithub.com)
+	27 points by NaOH 3 hours ago | 4 comments
+
+15.		Glasskube (YC S24) Is Hiring a Founding GTM in Chicago (ycombinator.com)
+	4 hours ago
+
+16.	
+	Surprise find of pristine galaxy promises insights into first star formation (mpia.de)
+	22 points by preethamrangu 3 hours ago | 2 comments
+
+17.	
+	Open-source ~30 MB Go alternative to OpenAI Skydive (github.com/web-casa)
+	212 points by bigwhite 11 hours ago | 98 comments
+
+18.	
+	Gmail "Send as" for third-party accounts is staying (support.google.com)
+	429 points by nreece 16 hours ago | 166 comments
+
+19.	
+	Goodbye Electron: Native desktop and web on Rune (opencode.ai)
+	994 points by wondersky 1 day ago | 582 comments
+
+20.	
+	Nvidia's Smooth Profit Margins Deserve More Scrutiny (wsj.com)
+	24 points by JumpCrisscross 1 hour ago | 6 comments
+
+21.	
+	My first hardware project in Shenzhen (livingmechanisms.com)
+	214 points by meixg 13 hours ago | 89 comments
+
+22.	
+	The irony behind Anna's Archive shutdown (carette.xyz)
+	160 points by LucidLynx 4 hours ago | 44 comments
+
+23.	
+	Keycloak authentication bypass/account takeover vulnerability (nist.gov)
+	441 points by mahmoudimus 19 hours ago | 133 comments
+
+24.	
+	Unshredding the Epstein Files (thijs.net)
+	849 points by dvrp 1 day ago | 309 comments
+
+25.	
+	Magnolia, a free post-quantum CA operated in Europe (magnolia-ca.eu)
+	460 points by toomuchtodo 20 hours ago | 65 comments
+
+26.	
+	Formally Verifying Signal's Security at the Machine-Code Level (arxiv.org)
+	170 points by matt_d 13 hours ago | 48 comments
+
+27.	
+	1Password autofill leaked name, email and partial card numbers (terra.security)
+	543 points by mkmk 22 hours ago | 260 comments
+
+28.	
+	Relic-Y2K is a new model trained with a knowledge cutoff of 31st December 1999 (gr.inc)
+	118 points by Philpax 12 hours ago | 48 comments
+
+29.	
+	Ask HN: Intentional Typos on HN?
+	3 points by dw1014 1 minute ago | 2 comments
+
+30.	
+	Own Your Phone (ownyourphone.org)
+	1911 points by todsacerdoti 1 day ago | 538 comments
+
+
+	More
+
+
+
+
+Consider applying for YC's Spring 2027 batch! Applications are open till February 15.
+
+
+Guidelines | FAQ | Lists | API | Security | Legal | Apply to YC | Contact
+
+
+Search: 
