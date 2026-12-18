@@ -35,7 +35,11 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 B=${B:-/boot/home/lb/build-wave2}
 OUT=${OUT:-/boot/home/lbpkg}
 COMMIT=$(cut -c1-8 "$B/COMMIT")
-VERSION="0~git${COMMIT}"
+# 2026.51.1 is a tagged upstream release, so the package takes the upstream
+# version directly instead of the 0~git<commit> scheme used before a tag
+# existed. This also guarantees BPackageVersion ordering over the live
+# 0~git90998c5d-9 (major 2026 > 0), so `pkgman update` replaces it.
+VERSION="${LADYBIRD_PKG_VERSION:-2026.51.1}"
 # Revision 2: same payload as 1; libpng16 is now required through the
 # `libpng16_apng` capability instead of `libpng16 >= 1.6.53-2` (see step 7).
 # Revision 3: adds the native DeBeOS browser front end (UI/Haiku, binary
@@ -66,7 +70,10 @@ VERSION="0~git${COMMIT}"
 # app_server, so the tab strip no longer flickers while a page loads. The Ladybird binary
 # now carries its icon and signature as attributes (mimeset), so the Deskbar
 # Applications menu shows the browser's icon instead of the generic one.
-REVISION=8
+# Revision 9: new application icon (#40): a BeOS-era beige plastic tile with a
+# red ladybug over a grey wireframe globe, drawn to stay legible at 16x16,
+# replacing the faint upstream badge.
+REVISION=1
 PKG="ladybird-${VERSION}-${REVISION}-arm64.hpkg"
 R="$OUT/pkgroot"
 P="$R/apps/Ladybird"
@@ -123,16 +130,6 @@ copy_one() {
     fi
     cp "$src" "$P/bin/$b"
 }
-# 2026.51.1: upstream create_ladybird_bundle() names the chrome binary after the
-# `ladybird` target (lowercase) on Haiku; earlier pins emitted `Ladybird`. The
-# package, its Deskbar entry, the Ladybird.rsrc resources, mimeset and the
-# launcher wrappers all key on the capitalized name, so normalize to it here:
-# copy the lowercase build output to `Ladybird` when only the lowercase exists.
-for d in "$B/libexec" "$B/bin"; do
-    if [ -f "$d/ladybird" ] && [ ! -f "$d/Ladybird" ]; then
-        cp "$d/ladybird" "$d/Ladybird"
-    fi
-done
 # Ladybird is the native front end; headless-shot the render-to-PNG tool.
 for b in Ladybird headless-shot \
          ladybird-render ladybird-gpu ladybird-net ladybird-image ladybird-driver \

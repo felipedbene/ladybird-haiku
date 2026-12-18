@@ -39,10 +39,19 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 
 echo "install-pdfjs: downloading pdf.js ${VERSION}"
-curl -sL --max-time 300 -o pdfjs.zip "$URL"
-got="$(sha512sum pdfjs.zip | awk '{print $1}')"
-if [ "$got" != "$SHA512" ]; then
-	echo "install-pdfjs: sha512 mismatch (got $got)" >&2
+# Primary source: the upstream GitHub release. Fallback: the project S3 mirror
+# (override with PDFJS_MIRROR), so a GitHub outage does not block a build. The
+# sha512 is verified the same way whichever source wins.
+MIRROR="${PDFJS_MIRROR:-s3://haiku-graviton-668984504585-us-east-2/staging/ladybird-catchup/release/pdfjs-${VERSION}-dist.zip}"
+fetch_ok() { [ -s pdfjs.zip ] && [ "$(sha512sum pdfjs.zip | awk '{print $1}')" = "$SHA512" ]; }
+curl -sL --max-time 300 -o pdfjs.zip "$URL" || true
+if ! fetch_ok; then
+	echo "install-pdfjs: GitHub fetch failed or hash mismatch; trying mirror $MIRROR" >&2
+	rm -f pdfjs.zip
+	aws s3 cp "$MIRROR" pdfjs.zip >/dev/null 2>&1 || true
+fi
+if ! fetch_ok; then
+	echo "install-pdfjs: no verified pdfjs.zip from GitHub or mirror $MIRROR" >&2
 	exit 1
 fi
 

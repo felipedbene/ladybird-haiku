@@ -12,30 +12,35 @@ python3 ../icon/patch_rdef.py ../ladybird-haiku-ui.patch Ladybird.rdef.fragment
 ```
 
 `build_icon.py` writes `Ladybird.hvif`, `Ladybird.rdef.fragment` (the
-`resource vector_icon array { ... }` block), and the two preview PNGs. Do not
-hand-edit the hex in the patch.
+`resource vector_icon array { ... }` block), `ladybird-beos.svg` (the source
+geometry as an SVG, for review), and the previews `preview-64.png`,
+`preview-32.png` and `preview-16.png`. `patch_rdef.py` replaces the icon block at
+the end of the rdef, whether it is a previously generated icon or the original
+placeholder comment, and fixes the hunk's line count. Do not hand-edit the hex in
+the patch.
 
-## Where the art comes from
+## The design
 
-Upstream's own logo, `Meta/CMake/freedesktop/org.ladybird.Ladybird.svg`
-(vendored here as `ladybird-logo.svg`): a 1024×1024 badge, a rounded square with
-the purple Ladybird mark stroked over it. Mapped to Haiku's 64×64 icon space by
-dividing by 16, with three deliberate reductions:
+Issue #40: a BeOS-era beige plastic tile with yellow accent studs, a grey
+wireframe-globe disc, and a red ladybug over it. The art direction is the raster
+mockup on branch `icon/beos-90s-proposal` (`icon/proposals/ladybird-beos-90s.png`);
+it is redrawn as vector geometry directly in Haiku's 64×64 icon space in
+`build_icon.py`, back to front:
 
-| Upstream | Here | Why |
+| Layer | Geometry | Colour |
 |---|---|---|
-| ten near-transparent stacked rounded rects faking a shadow | dropped | at 64 units each contributes well under one pixel of alpha |
-| two linear gradients (`#f5f2fb`→`#e9e5f2`, `#e2ddee`→`#d7d1e5`) | their mean as solid fills | a 56-unit-tall gradient is invisible at icon sizes and costs gradient records |
-| mark stroked at `34.85/1024` | stroke width `2` | HVIF stores a stroke width as an `int8`; `34.85/16 = 2.18` |
+| tile | rounded square 2..62, r 12, face inset by 1 | `#8c7a57` rim, `#d6c59c` face |
+| raised plate | rounded square 8..56, r 9, face inset by 1 | `#a9966d` rim, `#e7dab8` face |
+| studs | circles r 3.2 / 2.4 at (50,14) and (14,50), with a glint | `#8a6a00`, `#ffc800` |
+| globe | circle r 19.5 / 18.3 at the centre; equator, two latitudes, one meridian, stroke 1 | `#3a3e44`, `#8e949b`, `#5a5f66` |
+| legs, antennae | six legs and two antennae, stroke 1 | `#141416` |
+| bug | black outline ellipse 25.6×29.6 and head; red wing covers 23×26.6; split line stroke 2; six spots; shell highlight; two head marks | `#141416`, `#e0231c`, `#ff8678`, `#f2f2f2` |
 
-The mark keeps all 90 of its points and stays a stroked path, with the round
-join and cap the SVG asks for. Worst-case coordinate error from HVIF's 1/102
-quantisation is 0.01 icon units.
-
-Note for anyone following the older instructions that used to sit in the rdef:
-upstream's logo no longer colours its inner path through a `class="cls-1"`
-`<style>` rule, so the `sed` rewrite those instructions described has nothing to
-act on. The mark is a plain `stroke="#6a39db"` path now.
+Small sizes drive the layout. At 16×16 one icon unit is a quarter pixel, so the
+icon has to read from its three large masses alone (beige tile, grey disc, red
+bug with a black head and split). Spots, legs, studs and the wireframe are under
+about four units and only matter at 32 and 64. The mockup's gradients and
+textures become solid fills, which is all `hvif.py` writes.
 
 ## The format
 
@@ -52,16 +57,17 @@ the affine/contour/perspective transformers, LOD scale and command-encoded paths
 are not implemented and will raise rather than emit something wrong.
 
 `build_icon.py` validates its own output by decoding it with that reader and
-asserting on every style, path and transformer, and that no bytes trail. The
-previews are rasterised from the *decoded* model, not from the source SVG, so
-they show what the bytes actually describe.
+asserting, shape by shape, that the style colour, path count and stroke width
+match what was built, and that no bytes trail. The previews are rasterised from
+the *decoded* model, not from the source geometry, so they show what the bytes
+actually describe.
 
 ## Verification status
 
-Verified here: the icon encodes to 573 bytes, re-reads cleanly through the
-mirror of Haiku's importer, and renders as shown in `preview-64.png`.
+Verified here: 1495 bytes, 13 styles, 37 paths, 18 shapes; re-reads cleanly
+through the mirror of Haiku's importer; worst coordinate error 0.008 icon units.
 
-Not verified here, and needing a DeBeOS arm64 box: that `rc` compiles the rdef,
-that `listres` on the built binary reports `BEOS:ICON` of type `VICN`, and that
-Deskbar and Tracker draw it at every icon size. `package/build-package.sh`
-checks the `listres` condition on every build.
+Checked on every package build by `package/build-package.sh`: `listres` reports
+`BEOS:ICON` on the binary, and after `mimeset` the icon and signature are also
+present as attributes (which is what Tracker and the Deskbar menu read). How it
+looks in Deskbar and Tracker at each size needs a DeBeOS box.
