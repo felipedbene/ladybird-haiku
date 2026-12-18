@@ -20,10 +20,10 @@ index c44818c7df..b8763fab11 100644
      message(FATAL_ERROR "UI Framework selection must declare a ladybird target")
 diff --git a/UI/Haiku/Application.cpp b/UI/Haiku/Application.cpp
 new file mode 100644
-index 0000000000..c7066c2c96
+index 0000000000..e753bc4b55
 --- /dev/null
 +++ b/UI/Haiku/Application.cpp
-@@ -0,0 +1,674 @@
+@@ -0,0 +1,689 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -34,6 +34,7 @@ index 0000000000..c7066c2c96
 +#include <LibCore/Process.h>
 +#include <LibCore/System.h>
 +#include <AK/LexicalPath.h>
++#include <LibWebView/AutocompleteService.h>
 +#include <LibWebView/BrowsingSession.h>
 +#include <LibWebView/FaviconStore.h>
 +#include <LibWebView/FileDownloader.h>
@@ -169,7 +170,21 @@ index 0000000000..c7066c2c96
 +    auto bookmarks_path = LexicalPath::join(profile().paths().config, "Bookmarks.json"sv).string();
 +    m_bookmark_store = make<BookmarkStore>(BookmarkStore::create(bookmarks_path, *m_favicon_store));
 +    m_session_store = SessionStore::create();
++    // Autocomplete history/bookmark index for the omnibox (AutocompleteHost). In-memory for now (no history dir),
++    // matching the in-memory stores above; remote suggestions are not fetched yet (see fetch_remote_suggestions).
++    m_autocomplete_service = make<WebView::AutocompleteService>(Core::EventLoop::current(), OptionalNone {});
 +    return {};
++}
++
++Function<void()> Application::fetch_remote_suggestions(WebView::SearchEngine const&, String const&, WebView::IsPrivate, Function<void(WebView::AutocompleteHost::RemoteResponse)> on_response)
++{
++    // No RequestServer-backed remote suggestion fetch on Haiku yet. Complete with a network-error response so
++    // Autocomplete emits its local history/bookmark suggestions as Final instead of waiting for a remote reply
++    // that never comes. Tracked for #7. Deferred to avoid re-entering the caller.
++    Core::deferred_invoke([on_response = move(on_response)]() mutable {
++        on_response(WebView::AutocompleteHost::RemoteResponse { .had_network_error = true, {}, {}, {} });
++    });
++    return [] { };
 +}
 +
 +SessionStore& Application::session_store(WebView::IsPrivate is_private)
@@ -700,10 +715,10 @@ index 0000000000..c7066c2c96
 +}
 diff --git a/UI/Haiku/Application.h b/UI/Haiku/Application.h
 new file mode 100644
-index 0000000000..612839c397
+index 0000000000..a79a00168b
 --- /dev/null
 +++ b/UI/Haiku/Application.h
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,184 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -720,6 +735,7 @@ index 0000000000..612839c397
 +#include <AK/Vector.h>
 +#include <LibURL/URL.h>
 +#include <LibWebView/Application.h>
++#include <LibWebView/Autocomplete.h>
 +#include <LibWebView/ExternalURLHandler.h>
 +#include <LibWebView/FaviconStore.h>
 +#include <LibWebView/Forward.h>
@@ -749,7 +765,9 @@ index 0000000000..612839c397
 +// [A]/[W] reach [C] only through post_to_core(): EventLoop::deferred_invoke queues under a mutex and wakes the
 +// loop when called from another thread (LibCore/EventLoopImplementation.cpp:43-48, ThreadEventQueue.cpp:97-104).
 +// [C] reaches [W] only through BMessenger. [W] and [A] never wait for [C], so no lock-order cycle can form.
-+class Application final : public WebView::Application {
++class Application final
++    : public WebView::Application
++    , public WebView::AutocompleteHost {
 +    WEB_VIEW_APPLICATION(Application)
 +
 +public:
@@ -849,7 +867,15 @@ index 0000000000..612839c397
 +    virtual void read_clipboard_item(Function<void(Web::Clipboard::SystemClipboardItem)>) const override;
 +
 +    // mailto: and other external schemes are opened by Haiku's registered handler application.
++    // (Also satisfies WebView::AutocompleteHost's pure virtual of the same signature.)
 +    virtual void resolve_external_url_handler(URL::URL const&, WebView::ExternalURLHandlerCallback) const override;
++
++    // ^WebView::AutocompleteHost: the omnibox (Tab::query_autocomplete) fuses local history/bookmark matches with
++    // the search engine's remote suggestions. Remote fetch is not wired on Haiku yet, so it completes empty and the
++    // omnibox falls back to local suggestions (tracked for #7).
++    virtual WebView::AutocompleteService& autocomplete_service() override { return *m_autocomplete_service; }
++    virtual WebView::Settings& autocomplete_settings() override { return settings(); }
++    virtual Function<void()> fetch_remote_suggestions(WebView::SearchEngine const&, String const& query, WebView::IsPrivate, Function<void(RemoteResponse)> on_response) override;
 +
 +    static status_t be_application_thread_entry(void*);
 +
@@ -861,6 +887,7 @@ index 0000000000..612839c397
 +    // SessionStore variant and the favicon/history SQL stores are deferred to #55 (and gated on LibDatabase on
 +    // Haiku, cross-group request C1): create_stores() uses the in-memory SessionStore/FaviconStore for now.
 +    // The BookmarkStore persists to Bookmarks.json independently of SQL.
++    OwnPtr<WebView::AutocompleteService> m_autocomplete_service;
 +    OwnPtr<WebView::FaviconStore> m_favicon_store;
 +    OwnPtr<WebView::FaviconStore> m_private_favicon_store;
 +    OwnPtr<BookmarkStore> m_bookmark_store;
@@ -13696,10 +13723,10 @@ index 0000000000..5ad596b624
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000000..87f4d4de08
+index 0000000000..798956e619
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,1166 @@
+@@ -0,0 +1,1170 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -13996,6 +14023,10 @@ index 0000000000..87f4d4de08
 +            [&](WebView::ConsoleTrace const& trace) {
 +                level = "trace";
 +                text.append(trace.label.bytes_as_string_view());
++            },
++            [&](WebView::ConsoleGroupEnd const&) {
++                // Upstream 2026.51.1 added a group-end marker to the console variant; the Haiku console window has no
++                // group nesting UI, so nothing to show.
 +            });
 +        BMessage message(kMsgConsoleMessage);
 +        message.AddString("level", level);
@@ -14799,7 +14830,7 @@ index 0000000000..87f4d4de08
 +    m_autocomplete_token = token;
 +
 +    if (!m_autocomplete) {
-+        m_autocomplete = new WebView::Autocomplete(WebView::IsPrivate::No);
++        m_autocomplete = new WebView::Autocomplete(static_cast<Application&>(WebView::Application::the()), WebView::IsPrivate::No);
 +        m_autocomplete->on_autocomplete_query_complete = [this](WebView::AutocompleteQueryID id, Vector<WebView::AutocompleteSuggestion> suggestions, WebView::AutocompleteResultKind kind) {
 +            if (id != m_autocomplete_token)
 +                return;
@@ -15976,10 +16007,10 @@ index 0000000000..4d8739292f
 +}
 diff --git a/UI/Haiku/WebViewBridge.cpp b/UI/Haiku/WebViewBridge.cpp
 new file mode 100644
-index 0000000000..4499710c32
+index 0000000000..87a39a4f92
 --- /dev/null
 +++ b/UI/Haiku/WebViewBridge.cpp
-@@ -0,0 +1,411 @@
+@@ -0,0 +1,414 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -16299,7 +16330,10 @@ index 0000000000..4499710c32
 +        return B_CURSOR_ID_COPY;
 +    case Gfx::StandardCursor::Move:
 +        return B_CURSOR_ID_MOVE;
++    case Gfx::StandardCursor::DragLink:
++        return B_CURSOR_ID_FOLLOW_LINK;
 +    case Gfx::StandardCursor::Wait:
++    case Gfx::StandardCursor::Progress:
 +        return B_CURSOR_ID_PROGRESS;
 +    case Gfx::StandardCursor::Disallowed:
 +        return B_CURSOR_ID_NOT_ALLOWED;
