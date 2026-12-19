@@ -44,10 +44,10 @@ libicui18n.so|lib:libicui18n >= 78
 libicudata.so|lib:libicudata >= 78
 libtommath.so|lib:libtommath >= 1.3
 libsimdjson.so|lib:libsimdjson >= 34
-libavcodec.so|lib:libavcodec >= 61
-libavformat.so|lib:libavformat >= 61
-libavutil.so|lib:libavutil >= 59
-libswresample.so|lib:libswresample >= 5
+libavcodec.so|lib:libavcodec >= 63
+libavformat.so|lib:libavformat >= 63
+libavutil.so|lib:libavutil >= 61
+libswresample.so|lib:libswresample >= 7
 libpng16.so|libpng16_apng >= 1.6.53'
 
 # package|reason -- dependencies no DT_NEEDED entry reveals.
