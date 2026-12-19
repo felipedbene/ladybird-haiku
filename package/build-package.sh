@@ -280,10 +280,10 @@ lib:libicui18n >= 78
 lib:libicudata >= 78
 lib:libtommath >= 1.3
 lib:libsimdjson >= 34
-lib:libavcodec >= 61
-lib:libavformat >= 61
-lib:libavutil >= 59
-lib:libswresample >= 5
+lib:libavcodec >= 63
+lib:libavformat >= 63
+lib:libavutil >= 61
+lib:libswresample >= 7
 libpng16_apng >= 1.6.53
 libavif
 brotli
