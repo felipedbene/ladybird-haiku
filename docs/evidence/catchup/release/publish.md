@@ -305,3 +305,182 @@ curl -fsS https://beta.repository.debene.dev/arm64/repo.sha256
 
 This restores `ladybird-2026.51.1-2` as the live package and drops
 `2026.51.1-3` from the pool.
+
+---
+
+# Publish & verify — ladybird 2026.51.1-4 (PR #96)
+
+`ladybird-2026.51.1-4` is the live `2026.51.1-3` payload with corrected ffmpeg
+library floors in `.PackageInfo`. No code or payload rebuild: only `.PackageInfo`
+was re-stamped (metadata-only `package add -f -i`, the same mechanism the
+publisher uses), so every payload byte is identical to `-3`.
+
+## Cause
+
+`-3` shipped `requires` floors at the ffmpeg 7 SONAMEs
+(`lib:libavcodec >= 61`, `lib:libavutil >= 59`, `lib:libswresample >= 5`), but the
+engine's `liblagom-mediacodecs.so` links the ffmpeg 9 SONAMEs
+(`libavcodec.so.63`, `libavutil.so.61`, `libswresample.so.7`). On the canonical
+image ffmpeg 7 is the common preinstalled codec package and already satisfies the
+`>= 61` floor, so `pkgman` never pulls `ffmpeg9`; the ffmpeg 9 SONAMEs are then
+absent at launch and the browser fails with `Missing Libraries: libavcodec.so...`.
+PR #96 fixes `package/derive-requires.sh` to emit the ffmpeg 9 floors; this
+publish re-stamps the live hpkg to match.
+
+## Requires: before → after
+
+| Requirement | `-3` (before) | `-4` (after) |
+|---|---|---|
+| `lib:libavcodec` | `>= 61` | `>= 63` |
+| `lib:libavutil` | `>= 59` | `>= 61` |
+| `lib:libswresample` | `>= 5` | `>= 7` |
+
+`lib:libavformat` is not linked by any payload ELF (`readelf -d` over all 51 ELF
+files in the payload), so no `libavformat` requirement is present or added. All
+other 24 requirements are unchanged. Every other DT_NEEDED SONAME in the payload
+(SDL3, icu78, libpng16, libwebp, libyuv, libjpeg, libpsl, sqlite, openssl3,
+harfbuzz, fontconfig, curl, mimalloc, libavif) maps to an existing requirement
+whose green-pool provider ships that SONAME; the lagom and angle-shim SONAMEs are
+shipped inside the package and reached via `$ORIGIN` RPATH; the base system
+SONAMEs are provided by `haiku`/`gcc_syslibs`. No other floor was wrong.
+
+Provider cross-check: `ffmpeg9-9.1-1` in the green pool ships
+`libavcodec.so.63`, `libavutil.so.61`, `libswresample.so.7` — exactly the SONAMEs
+the payload links and the floors `-4` requires.
+
+## What is live
+
+| Fact | Value |
+|---|---|
+| Live package | `ladybird-2026.51.1-4-arm64.hpkg` |
+| Live pool | `s3://haiku-graviton-hpkg-668984504585-us-east-2/debeos-repo-green/arm64` |
+| Served at | `https://packages.debene.dev/arm64` (prod), `https://beta.repository.debene.dev/arm64` (beta) |
+| Repo package count | 3301 (unchanged; ladybird replaced in place) |
+| Repo index sha256 before | `c0dd4c145ee9d2dd08b9fade52c319e28145ca009c591315c7242dee45d4aafa` (`-3`) |
+| Repo index sha256 after | `da0cb733dc7b90709a2a0187584942604b75863e428e67113b246806d785fe5f` (`-4`) |
+
+Verified live by reading `repo.sha256` over both CDNs — both return the `-4`
+index sha above.
+
+## Inputs verified before publish (sha256)
+
+| Artifact | sha256 |
+|---|---|
+| `ladybird-2026.51.1-3-arm64.hpkg` (re-stamp input, staged) | `8ed2693e9c9663853b59c08741272e79b709e965e3926fd5f6fbde563122f5c9` |
+| `ladybird-2026.51.1-4-arm64.hpkg` (staged) | `b9b4aa625762e6dbaf4f475ffc389f512a5339fd529681b1414da92803a8e9ca` |
+
+Staged at
+`s3://haiku-graviton-668984504585-us-east-2/staging/ladybird-catchup/release/ladybird-2026.51.1-4-arm64.hpkg`
+with its `.sha256` sidecar. The live `-3` hpkg is retained for rollback at
+`.../release/rollback/ladybird-2026.51.1-3-arm64.hpkg` (sha256
+`8ed2693e9c9663853b59c08741272e79b709e965e3926fd5f6fbde563122f5c9`).
+
+## Publish
+
+Path: `haiku-repo-publish-ephemeral` into the green pool (manual green-pool
+publish per the `debeos-publish-green` skill / SOP §3), run from an
+`origin/graviton` worktree.
+
+- Single-flight checked first: no `haiku-repo-publisher` instance running, and no
+  `.publish.lock` object present (free).
+- One package published (`ladybird`), within the ≤18 limit; `#164` advisory lock
+  acquired and released around the index rebuild.
+- Coherence gate passed (3 known-broken requirements, baselined).
+- Result: `PUBLISHED 1 new package(s); skipped 0; repo now has 3301 (was 3301).`
+- Ephemeral publisher `i-0f726f1f5c8cf779b` torn down on exit.
+
+## S3 verification (green pool `.../debeos-repo-green/arm64/packages/`)
+
+| Object | Size (bytes) |
+|---|---|
+| `ladybird-2026.51.1-4-arm64.hpkg` | 71679052 |
+
+Old `ladybird-2026.51.1-3-arm64.hpkg` no longer in the pool (replaced).
+`repo.sha256` in S3 = `da0cb733dc7b90709a2a0187584942604b75863e428e67113b246806d785fe5f`.
+
+## CloudFront invalidations (index paths `/arm64/repo`, `/arm64/repo.info`, `/arm64/repo.sha256`)
+
+| Distribution | Alias | Invalidation ID |
+|---|---|---|
+| `EZBGMRSQZAMKW` | packages.debene.dev (prod) | `IBYGEEAJM80EGB62VTSJ7XQCZN` |
+| `E531VGN7VDNBL` | beta.repository.debene.dev (beta) | `I3WQ693EU0BCYUQA3JDFZ6R5Z2` |
+
+Both invalidations reached `Completed`; both CDNs confirmed serving the `-4` index
+(`repo.sha256` == `da0cb733…`).
+
+## Pre-publish launch test (before the publish)
+
+Canonical DeBeOS box (`haiku-launch --type c7g.large`, AMI
+`ami-0729f8df76bc364e0`, us-east-2), with `ffmpeg7` preinstalled to mimic the
+owner's broken box.
+
+1. `pkgman install ./ladybird-2026.51.1-4-arm64.hpkg` from the local file.
+   Although `ffmpeg7` was already installed, the `>= 63` floor forced `pkgman` to
+   pull `ffmpeg9-9.1-1` from the live repo — `libavcodec.so.63` then present.
+2. `ladybird-headless-shot --version` → `Version 0.1.0`, no Missing Libraries.
+3. Headless render of `https://news.ycombinator.com/` → 255,765-byte PNG;
+   `https://example.com/` → 76,182-byte PNG.
+
+## Fresh-box checks (from the live repo, after publish)
+
+**Clean install.** Canonical box, no prior ladybird. `pkgman refresh` then
+`pkgman install ladybird` resolved `ladybird-2026.51.1-4` and pulled
+`ffmpeg9-9.1-1` from the live repo (accepting the known `libpng16` vendor change
+to DeBeOS `libpng16-1.6.53-3`). `libavcodec.so.63` present;
+`ladybird-headless-shot --version` → `Version 0.1.0`; HN render → 256,948-byte
+PNG. No Missing Libraries.
+
+**Update from broken `-3`.** Second canonical box with `ffmpeg7` preinstalled and
+`ladybird-2026.51.1-3` installed from the local file — reproducing the owner's
+state: the `>= 61` floor was satisfied by `ffmpeg7`, so `ffmpeg9` was not pulled,
+`libavcodec.so.63` was absent, and a headless render failed (exit 3, no PNG
+produced). `pkgman refresh` then `pkgman update ladybird` upgraded
+`2026.51.1-3 → 2026.51.1-4` and pulled `ffmpeg9-9.1-1` (+ `opus`, `libvpx1.16`).
+`libavcodec.so.63` then present; `ladybird-headless-shot --version` →
+`Version 0.1.0`; HN render → 257,021-byte PNG. No Missing Libraries.
+
+## Boxes terminated
+
+| Instance | Name | Type | Reason |
+|---|---|---|---|
+| `i-0c3249222b63b0a2c` | lbh-restamp-4 | c7g.large | re-stamp box; `-4` staged to S3 before teardown |
+| `i-09caec5663d79a244` | lbh-test-4 | c7g.large | pre-publish test + clean-install check |
+| `i-026e013333e6f5b65` | lbh-fresh-4 | c7g.large | update-from-broken-`-3` check |
+| `i-0f726f1f5c8cf779b` | haiku-repo-publisher | (ephemeral) | publisher; torn down by `haiku-repo-publish-ephemeral` |
+
+Confirmed no `lbh-*` instances remain in any non-terminated state.
+
+## Rollback (put 2026.51.1-3 back)
+
+The `-3` hpkg is retained at
+`s3://haiku-graviton-668984504585-us-east-2/staging/ladybird-catchup/release/rollback/ladybird-2026.51.1-3-arm64.hpkg`
+(sha256 `8ed2693e9c9663853b59c08741272e79b709e965e3926fd5f6fbde563122f5c9`).
+Rolling back is a normal green-pool publish of that hpkg. From an
+`origin/graviton` worktree (`graviton/scripts`):
+
+```sh
+# 1. fetch + verify the rollback hpkg
+aws s3 cp \
+  s3://haiku-graviton-668984504585-us-east-2/staging/ladybird-catchup/release/rollback/ladybird-2026.51.1-3-arm64.hpkg \
+  /tmp/ladybird-2026.51.1-3-arm64.hpkg --region us-east-2
+echo "8ed2693e9c9663853b59c08741272e79b709e965e3926fd5f6fbde563122f5c9  /tmp/ladybird-2026.51.1-3-arm64.hpkg" | shasum -a 256 -c -
+
+# 2. single-flight check (no running publisher, lock free), then publish into green
+export HG_REPO_S3="s3://haiku-graviton-hpkg-668984504585-us-east-2/debeos-repo-green/arm64"
+export HG_INCOMING_S3="s3://haiku-graviton-668984504585-us-east-2/staging/ladybird-catchup/incoming-publish"
+export HG_CF_DIST="EZBGMRSQZAMKW"
+export HG_PUBLISHER_DISK_GIB=60
+export AWS_REGION=us-east-2
+./haiku-repo-publish-ephemeral /tmp/ladybird-2026.51.1-3-arm64.hpkg
+
+# 3. invalidate the beta dist too (the publisher invalidates only HG_CF_DIST)
+aws cloudfront create-invalidation --distribution-id E531VGN7VDNBL \
+  --paths /arm64/repo /arm64/repo.info /arm64/repo.sha256
+
+# 4. verify both CDNs serve the -3 index
+curl -fsS https://packages.debene.dev/arm64/repo.sha256
+curl -fsS https://beta.repository.debene.dev/arm64/repo.sha256
+```
+
+Note: rolling back to `-3` restores the original wrong floors and the
+`Missing Libraries` failure on a clean box; it is a last resort only.
