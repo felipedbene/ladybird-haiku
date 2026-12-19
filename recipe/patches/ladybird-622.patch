@@ -1,6 +1,6 @@
 diff --git a/UI/Haiku/DamageRefinement.h b/UI/Haiku/DamageRefinement.h
 new file mode 100644
-index 0000000000..4eb321eef8
+index 0000000..4eb321e
 --- /dev/null
 +++ b/UI/Haiku/DamageRefinement.h
 @@ -0,0 +1,232 @@
@@ -237,7 +237,7 @@ index 0000000000..4eb321eef8
 +
 +}
 diff --git a/UI/Haiku/PageView.cpp b/UI/Haiku/PageView.cpp
-index 9d9c0c055b..a372426124 100644
+index 9d9c0c0..a372426 100644
 --- a/UI/Haiku/PageView.cpp
 +++ b/UI/Haiku/PageView.cpp
 @@ -13,6 +13,7 @@
@@ -336,7 +336,7 @@ index 9d9c0c055b..a372426124 100644
      }
      case kMsgCursorChanged: {
 diff --git a/UI/Haiku/PresentSurface.h b/UI/Haiku/PresentSurface.h
-index c5a21e5739..0d1bdf6bef 100644
+index c5a21e5..3ccfd9c 100644
 --- a/UI/Haiku/PresentSurface.h
 +++ b/UI/Haiku/PresentSurface.h
 @@ -38,7 +38,24 @@ struct PresentSurface final : public AtomicRefCounted<PresentSurface> {
@@ -366,10 +366,19 @@ index c5a21e5739..0d1bdf6bef 100644
      BCursor* pending_cursor { nullptr };        // handed from [C] to [W]
  
 diff --git a/UI/Haiku/WebViewBridge.cpp b/UI/Haiku/WebViewBridge.cpp
-index 87a39a4f92..81fa5187ca 100644
+index 87a39a4..7e8602b 100644
 --- a/UI/Haiku/WebViewBridge.cpp
 +++ b/UI/Haiku/WebViewBridge.cpp
-@@ -15,6 +15,7 @@
+@@ -5,6 +5,8 @@
+  */
+ 
+ #include <AK/LexicalPath.h>
++#include <cstdlib>
++#include <OS.h>
+ #include <LibCore/EventLoop.h>
+ #include <LibGfx/Bitmap.h>
+ #include <LibGfx/Palette.h>
+@@ -15,6 +17,7 @@
  #include <LibWebView/URL.h>
  #include <LibWebView/WebContentPage.h>
  #include <UI/Haiku/Application.h>
@@ -377,17 +386,42 @@ index 87a39a4f92..81fa5187ca 100644
  #include <UI/Haiku/Messages.h>
  #include <UI/Haiku/WebViewBridge.h>
  
-@@ -23,6 +24,9 @@
- #include <Screen.h>
+@@ -24,6 +27,9 @@
  
  namespace Ladybird {
-+
+ 
 +// #622: shortest run of rows worth replaying as a blit instead of redrawing.
 +static constexpr int minimum_scroll_rows = 32;
- 
++
  static Gfx::Color to_gfx_color(rgb_color color)
  {
-@@ -169,6 +173,7 @@
+     return Gfx::Color(color.red, color.green, color.blue, color.alpha);
+@@ -147,6 +153,24 @@ void WebViewBridge::did_accept_presented_backing_store(i32, Gfx::IntRect damage_
+ void WebViewBridge::present_front_bitmap()
+ {
+     VERIFY(Application::is_core_thread());
++    // #93: on the remote desktop the 2026.51.1 engine presents ~7-10 frames per wheel notch, and app_server forwards
++    // each as its own RP_DRAW_BITMAP strips (~22 bitmaps/notch). Coalescing presents to about one per frame tick
++    // collapses a wheel burst into a single present whose blit covers the whole accumulated scroll, cutting the
++    // present/draw/RP-message churn over the wire several-fold. Returning here, BEFORE m_surface->bitmap is touched,
++    // preserves the refinement invariant that the destination holds exactly what the window currently shows: the next
++    // present compares that on-screen frame against the latest front buffer and blits the entire shift in one step,
++    // so no intermediate scroll position is shipped and no stale pixel is left. Only active on the remote desktop
++    // (TARGET_SCREEN set); a local session keeps every frame -- the copy is cheap there and rate-capping would only
++    // lower the scroll frame rate. The trailing settle frame arrives after the burst (>interval later), so it is kept.
++    static bool const lb_remote = getenv("TARGET_SCREEN") != nullptr;
++    static bigtime_t const coalesce_us = lb_remote ? 33000 : 0; // ~30 Hz present cap on the remote desktop
++    static bigtime_t last_present_us = 0;
++    if (coalesce_us > 0) {
++        bigtime_t const now = system_time();
++        if (last_present_us != 0 && now - last_present_us < coalesce_us)
++            return;
++        last_present_us = now;
++    }
+     // Upstream 2026.51.1 moved the front-buffer state out of ViewImplementation (m_front_bitmap / m_has_usable_bitmap
+     // / last_painted_size are gone) into PageBackingStores. The frame on display is backing_stores().displayed_frame(),
+     // carrying the same shared_image_buffer, its size and dpr. This is exactly what UI/Qt reads in current_paintable().
+@@ -169,6 +193,7 @@ void WebViewBridge::present_front_bitmap()
  
      {
          BAutolock locker(m_surface->lock);
@@ -395,7 +429,7 @@ index 87a39a4f92..81fa5187ca 100644
          if (!m_surface->bitmap || m_surface->size != size) {
              delete m_surface->bitmap;
              m_surface->bitmap = new BBitmap(BRect(0, 0, size.width() - 1, size.height() - 1), 0, B_RGB32);
-@@ -180,15 +185,79 @@
+@@ -180,15 +205,79 @@ void WebViewBridge::present_front_bitmap()
              }
              m_surface->size = size;
              m_present_needs_full_copy = true;
@@ -481,7 +515,7 @@ index 87a39a4f92..81fa5187ca 100644
      m_pending_damage = {};
      m_present_needs_full_copy = false;
 diff --git a/UI/Haiku/WebViewBridge.h b/UI/Haiku/WebViewBridge.h
-index d6faac4396..596d3f0b84 100644
+index d6faac4..596d3f0 100644
 --- a/UI/Haiku/WebViewBridge.h
 +++ b/UI/Haiku/WebViewBridge.h
 @@ -8,6 +8,7 @@
