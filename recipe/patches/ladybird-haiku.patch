@@ -110,17 +110,35 @@ index 38971f21d04..fc8b83f0c4d 100644
      if (secure == SecureOnly::Yes) {
          result = ::secure_getenv(builder.string_view().characters_without_null_termination());
 diff --git a/Libraries/LibCore/LocalServer.cpp b/Libraries/LibCore/LocalServer.cpp
-index ed8bd875b78..229b94e8b5f 100644
+index ed8bd875..81eec905 100644
 --- a/Libraries/LibCore/LocalServer.cpp
 +++ b/Libraries/LibCore/LocalServer.cpp
-@@ -9,6 +9,7 @@
+@@ -7,8 +7,10 @@
+ #include <LibCore/LocalServer.h>
+ #include <LibCore/Notifier.h>
  #include <LibCore/Socket.h>
++#include <errno.h>
  #include <fcntl.h>
  #include <stdio.h>
 +#include <sys/ioctl.h>
  #include <sys/socket.h>
  #include <sys/stat.h>
  #include <unistd.h>
+@@ -71,6 +73,14 @@ bool LocalServer::listen(ByteString const& address)
+     VERIFY(m_socket.is_valid());
+ #if !defined(AK_OS_MACOS) && !defined(AK_OS_IOS)
+     rc = fchmod(m_socket.fd(), 0600);
++#    ifdef AK_OS_HAIKU
++    // Haiku refuses fchmod() on a socket with EINVAL. The socket has no file
++    // system presence whose mode could be restricted, so treat it as a no-op
++    // success rather than crashing (it took down WebDriver's listening
++    // socket, the one local socket the browser binds).
++    if (rc < 0 && errno == EINVAL)
++        rc = 0;
++#    endif
+     if (rc < 0) {
+         perror("fchmod");
+         VERIFY_NOT_REACHED();
 diff --git a/Libraries/LibHTTP/Rust/src/disk_cache/entry.rs b/Libraries/LibHTTP/Rust/src/disk_cache/entry.rs
 index 3359cc25b94..0e87c524215 100644
 --- a/Libraries/LibHTTP/Rust/src/disk_cache/entry.rs
