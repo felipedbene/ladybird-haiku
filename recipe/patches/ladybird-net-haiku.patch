@@ -1,56 +1,139 @@
-diff --git a/Services/RequestServer/Rust/src/curl.rs b/Services/RequestServer/Rust/src/curl.rs
-index 8b39f33eb06..3ccf2a428af 100644
---- a/Services/RequestServer/Rust/src/curl.rs
-+++ b/Services/RequestServer/Rust/src/curl.rs
-@@ -558,6 +558,51 @@ impl Multi {
-         };
+diff --git a/Services/RequestServer/Rust/src/socket.rs b/Services/RequestServer/Rust/src/socket.rs
+index d6591052133..c7e80187539 100644
+--- a/Services/RequestServer/Rust/src/socket.rs
++++ b/Services/RequestServer/Rust/src/socket.rs
+@@ -150,10 +150,28 @@ pub fn is_ready(socket: &Socket, interest: Interest) -> bool {
+     }
+ }
  
-         loop {
-+            // On Haiku, the runtime's reactor can fail to deliver the readable
-+            // edge for data that arrives just after a socket is (re)registered
-+            // with a new interest. libcurl hits this on every request: once the
-+            // request is sent the watch flips to READABLE-only, and a slow
-+            // dynamic response (e.g. news.ycombinator.com) then never wakes the
-+            // task, while a fast already-buffered one (example.org) is read and
-+            // works. Guard the missed edge by racing the reactor against a short
-+            // level-poll that drives libcurl directly whenever the socket is in
-+            // fact ready, draining while data remains. Other platforms have a
-+            // reliable reactor, so keep the plain await there.
-+            #[cfg(target_os = "haiku")]
-+            let readiness = loop {
-+                match tokio::time::timeout(
-+                    std::time::Duration::from_millis(20),
-+                    watched_socket.ready(interest),
-+                )
-+                .await
-+                {
-+                    Ok(Ok(readiness)) => break readiness,
-+                    Ok(Err(_)) => return,
-+                    Err(_elapsed) => {
-+                        while socket::is_ready(&watched_socket.socket(), interest) {
-+                            let Some(multi) = multi.upgrade() else {
-+                                return;
-+                            };
-+                            let mut event_bitmask = 0;
-+                            if interest.is_readable() {
-+                                event_bitmask |= CURL_CSELECT_IN;
-+                            }
-+                            if interest.is_writable() {
-+                                event_bitmask |= CURL_CSELECT_OUT;
-+                            }
-+                            multi.note_event_tick("curl-socket-ready");
-+                            multi.socket_action(
-+                                "multi_socket_action(socket,haiku-level-poll)",
-+                                socket,
-+                                event_bitmask,
-+                            );
-+                            drop(multi);
-+                            tokio::task::yield_now().await;
-+                        }
++/// Lends a socket's descriptor to a runtime registration without owning it.
++#[cfg(target_os = "haiku")]
++struct LentFd(std::os::fd::RawFd);
++
++#[cfg(target_os = "haiku")]
++impl std::os::fd::AsRawFd for LentFd {
++    fn as_raw_fd(&self) -> std::os::fd::RawFd {
++        self.0
++    }
++}
++
+ /// A non-blocking socket whose readiness the thread's runtime reports.
+ pub struct WatchedSocket {
+-    #[cfg(unix)]
++    #[cfg(all(unix, not(target_os = "haiku")))]
+     socket: tokio::io::unix::AsyncFd<Socket>,
++    // NB: On Haiku the socket stays unregistered between waits. The runtime's selector there (mio's poll.rs backend)
++    //     disarms a descriptor as it delivers an event and counts on mio's own I/O types to re-arm it with
++    //     `reregister`, which the runtime's AsyncFd never does, so one long-lived registration wakes for its first
++    //     event only and every later wait on it sleeps forever. `ready` instead registers afresh for each wait, which
++    //     arms the selector for exactly the one event that wait needs.
++    #[cfg(target_os = "haiku")]
++    socket: Socket,
+     // NB: This is the runtime's only way to watch a socket on Windows, whatever kind of socket it is. Nothing is read
+     //     or written through the stream itself.
+     #[cfg(windows)]
+@@ -163,11 +181,20 @@ pub struct WatchedSocket {
+ impl WatchedSocket {
+     /// Starts watching a socket, which must happen inside the runtime.
+     pub fn new(socket: Socket, interest: Interest) -> io::Result<Self> {
+-        #[cfg(unix)]
++        #[cfg(all(unix, not(target_os = "haiku")))]
+         // SAFETY: This owns the socket that it registers, and so keeps it open for as long as it is registered.
+         return Ok(Self {
+             socket: unsafe { tokio::io::unix::AsyncFd::register_with_interest(socket, interest) }?,
+         });
++        #[cfg(target_os = "haiku")]
++        {
++            // The runtime is asked to watch per wait instead, with the interest that wait names
++            // (see `ready`). Register and drop once here so that a socket the runtime cannot
++            // watch at all still fails at construction, as it does on the other platforms.
++            use std::os::fd::AsRawFd;
++            drop(tokio::io::unix::AsyncFd::with_interest(LentFd(socket.as_raw_fd()), interest)?);
++            return Ok(Self { socket });
++        }
+         #[cfg(windows)]
+         {
+             // NB: On Windows the runtime always watches a socket for everything.
+@@ -179,16 +206,21 @@ impl WatchedSocket {
+     }
+ 
+     pub fn socket(&self) -> SockRef<'_> {
+-        #[cfg(unix)]
++        #[cfg(all(unix, not(target_os = "haiku")))]
+         return SockRef::from(self.socket.get_ref());
++        #[cfg(target_os = "haiku")]
++        return SockRef::from(&self.socket);
+         #[cfg(windows)]
+         SockRef::from(&self.socket)
+     }
+ 
+     /// Waits until the runtime considers the socket ready for any of `interest`. It keeps considering it ready until
+     /// the returned readiness is cleared, which the caller must do once it finds that the socket would block.
++    ///
++    /// NB: On Haiku each wait registers afresh and its registration is gone before this returns, so no readiness
++    ///     stays cached: `clear` is a no-op there, and the next wait polls the socket's level state over again.
+     pub async fn ready(&self, interest: Interest) -> io::Result<Readiness<'_>> {
+-        #[cfg(unix)]
++        #[cfg(all(unix, not(target_os = "haiku")))]
+         {
+             let guard = self.socket.ready(interest).await?;
+             Ok(Readiness {
+@@ -196,6 +228,35 @@ impl WatchedSocket {
+                 guard,
+             })
+         }
++        #[cfg(target_os = "haiku")]
++        {
++            use std::os::fd::AsRawFd;
++
++            // Registering anew arms the selector for this one wait (see the field's note), and polls the descriptor
++            // as it registers, so an event that landed before this wait is seen too. The descriptor stays open for
++            // the life of the registration because `self` owns the socket and the registration lives inside this
++            // borrow of `self`; dropping the registration deregisters, whether the wait finished or was cancelled.
++            let fd = self.socket.as_raw_fd();
++            let watched = loop {
++                match tokio::io::unix::AsyncFd::with_interest(LentFd(fd), interest) {
++                    Ok(watched) => break watched,
++                    // The selector takes one registration per descriptor, so when another wait on this socket is in
++                    // flight, sleep out its turn: it deregisters when its event lands or its wait is dropped.
++                    // NB: This serializes concurrent waits even when their interests differ; no caller keeps two
++                    //     waits with different interests in flight on one socket today, and one that did could sit
++                    //     here until the other wait's event lands.
++                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
++                        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
 +                    }
++                    Err(error) => return Err(error),
 +                }
 +            };
-+            #[cfg(not(target_os = "haiku"))]
-             let Ok(readiness) = watched_socket.ready(interest).await else {
-                 return;
-             };
++            let ready = watched.ready(interest).await?.ready();
++            Ok(Readiness {
++                ready,
++                lifetime: std::marker::PhantomData,
++            })
++        }
+         #[cfg(windows)]
+         Ok(Readiness {
+             ready: self.socket.ready(interest).await?,
+@@ -220,8 +281,12 @@ impl WatchedSocket {
+ /// What a watched socket was found to be ready for.
+ pub struct Readiness<'a> {
+     ready: Ready,
+-    #[cfg(unix)]
++    #[cfg(all(unix, not(target_os = "haiku")))]
+     guard: tokio::io::unix::AsyncFdReadyGuard<'a, Socket>,
++    // NB: The wait's registration is gone by the time this is returned on Haiku (see WatchedSocket::ready), so no
++    //     runtime state remains for `clear` to clear.
++    #[cfg(target_os = "haiku")]
++    lifetime: std::marker::PhantomData<&'a ()>,
+     #[cfg(windows)]
+     socket: &'a tokio::net::TcpStream,
+ }
+@@ -233,7 +298,7 @@ impl Readiness<'_> {
+ 
+     /// Tells the runtime that the socket would block now, so that it waits for the next readiness event.
+     pub fn clear(self) {
+-        #[cfg(unix)]
++        #[cfg(all(unix, not(target_os = "haiku")))]
+         {
+             let mut guard = self.guard;
+             guard.clear_ready();
