@@ -23,7 +23,7 @@ on:
       port_ref:
         description: "Port branch/ref whose patch stack is checked"
         required: false
-        default: "catchup/2026.51.1"
+        default: "main"
       upstream_tag:
         description: "Upstream tag to test against (blank = newest release)"
         required: false
@@ -46,12 +46,12 @@ jobs:
       UPSTREAM_REPO: LadybirdBrowser/ladybird
       TRACKER_TITLE: "Upstream apply-check: Haiku patch stack needs rebasing"
       TRACKER_LABEL: catch-up
-      PORT_REF: ${{ github.event.inputs.port_ref || 'catchup/2026.51.1' }}
+      PORT_REF: ${{ github.event.inputs.port_ref || 'main' }}
     steps:
       - name: Check out the port patch stack
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.port_ref || 'catchup/2026.51.1' }}
+          ref: ${{ github.event.inputs.port_ref || 'main' }}
           fetch-depth: 1
 
       - name: Resolve the upstream tag to test
