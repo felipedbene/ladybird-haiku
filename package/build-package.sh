@@ -35,11 +35,11 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 B=${B:-/boot/home/lb/build-wave2}
 OUT=${OUT:-/boot/home/lbpkg}
 COMMIT=$(cut -c1-8 "$B/COMMIT")
-# 2026.51.1 is a tagged upstream release, so the package takes the upstream
+# 2026.52.1 is a tagged upstream release, so the package takes the upstream
 # version directly instead of the 0~git<commit> scheme used before a tag
-# existed. This also guarantees BPackageVersion ordering over the live
-# 0~git90998c5d-9 (major 2026 > 0), so `pkgman update` replaces it.
-VERSION="${LADYBIRD_PKG_VERSION:-2026.51.1}"
+# existed (tagged versions also order over the old live 0~git90998c5d-9:
+# major 2026 > 0, so `pkgman update` replaces it).
+VERSION="${LADYBIRD_PKG_VERSION:-2026.52.1}"
 # Revision 2: same payload as 1; libpng16 is now required through the
 # `libpng16_apng` capability instead of `libpng16 >= 1.6.53-2` (see step 7).
 # Revision 3: adds the native DeBeOS browser front end (UI/Haiku, binary
@@ -78,7 +78,20 @@ VERSION="${LADYBIRD_PKG_VERSION:-2026.51.1}"
 # ~424 KB -> ~1 KB per keystroke) and the scroll blit band is extended to the
 # full shift overlap (option b), cutting scroll traffic from ~615 KB to ~397 KB
 # per notch. Same payload layout as -1. Supersedes 2026.51.1-1 and 0~git...-9.
-REVISION="${LADYBIRD_PKG_REVISION:-2}"
+# 2026.51.1-3 (#93, #94): UI/Haiku coalesces remote-desktop presents during a
+# wheel burst. Shipped with LADYBIRD_PKG_REVISION=3; the default stayed 2.
+# 2026.51.1-4 (#96): requires the ffmpeg 9 SONAMEs Ladybird links (libavcodec
+# >= 63 etc). Shipped with LADYBIRD_PKG_REVISION=4; the default stayed 2.
+# 2026.52.1-1 (catchup, #99): upstream 2026.52.1. RequestServer sockets are
+# watched per wait (WatchedSocket, recipe/patches/ladybird-net-haiku.patch):
+# mio's Haiku poll selector disarms a descriptor after delivering one event
+# and tokio's AsyncFd never re-arms it, so the second wait on a registration
+# slept forever -- ~1 in 3 large transfers stalled and dribbled responses
+# hung. Replaces #76's curl.rs drain workaround (20/20 75 MB downloads clean,
+# from 4/6). LocalServer tolerates Haiku's fchmod EINVAL, so WebDriver runs
+# unshimmed; the pdf.js pin follows upstream to 6.5.438. Supersedes
+# 2026.51.1-4.
+REVISION="${LADYBIRD_PKG_REVISION:-1}"
 PKG="ladybird-${VERSION}-${REVISION}-arm64.hpkg"
 R="$OUT/pkgroot"
 P="$R/apps/Ladybird"
