@@ -41,26 +41,30 @@ accesses trap, not crash.
 
 Refs #47
 ---
- .../LibWasm/Engine/src/runtime/interpreter.rs      | 52 ++++++++++++++++++++++
+ .../LibWasm/Engine/src/runtime/interpreter.rs      | 63 +++++++++++++++++++---
  Libraries/LibWasm/JIT/tests/harness/mod.rs         | 12 ++++++
- 2 files changed, 64 insertions(+)
+ 2 files changed, 73 insertions(+), 2 deletions(-)
 
 diff --git a/Libraries/LibWasm/Engine/src/runtime/interpreter.rs b/Libraries/LibWasm/Engine/src/runtime/interpreter.rs
-index 437d65fc284..90463e286c5 100644
+index f4153a44..7439e53a 100644
 --- a/Libraries/LibWasm/Engine/src/runtime/interpreter.rs
 +++ b/Libraries/LibWasm/Engine/src/runtime/interpreter.rs
-@@ -134,11 +134,20 @@ fn missing_jit_cpu_features() -> Vec<&'static str> {
+@@ -135,7 +135,7 @@ fn missing_jit_cpu_features() -> Vec<&'static str> {
      missing_cpu_features!("ssse3", "sse4.1", "sse4.2", "popcnt")
  }
  
 -#[cfg(target_arch = "aarch64")]
 +#[cfg(all(target_arch = "aarch64", not(target_os = "haiku")))]
  fn missing_interpreter_cpu_features() -> Vec<&'static str> {
-     missing_cpu_features!("neon", "lse", "rdm")
+     let mut missing = missing_cpu_features!("neon");
+     if cfg!(target_feature = "lse") {
+@@ -144,11 +144,27 @@ fn missing_interpreter_cpu_features() -> Vec<&'static str> {
+     missing
  }
  
+-#[cfg(target_arch = "aarch64")]
 +// Haiku has no HWCAP/getaux CPU-feature channel, so is_aarch64_feature_detected!
-+// reports the optional LSE and RDM extensions absent and the engine would refuse
++// reports the optional extensions (even NEON) absent and the engine would refuse
 +// to start. The DeBeOS arm64 builder targets Graviton (Neoverse), which has
 +// NEON, LSE and RDM, and the port runs only there, so trust the build target.
 +#[cfg(all(target_arch = "aarch64", target_os = "haiku"))]
@@ -68,10 +72,22 @@ index 437d65fc284..90463e286c5 100644
 +    Vec::new()
 +}
 +
- #[cfg(target_arch = "aarch64")]
++#[cfg(all(target_arch = "aarch64", not(target_os = "haiku")))]
  fn missing_jit_cpu_features() -> Vec<&'static str> {
-     missing_interpreter_cpu_features()
-@@ -208,6 +217,49 @@ mod fault {
+     missing_cpu_features!("neon")
+ }
+ 
++// Same reasoning as missing_interpreter_cpu_features above: runtime feature
++// detection is unavailable on Haiku, so trust the build target.
++#[cfg(all(target_arch = "aarch64", target_os = "haiku"))]
++fn missing_jit_cpu_features() -> Vec<&'static str> {
++    Vec::new()
++}
++
+ #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+ fn missing_interpreter_cpu_features() -> Vec<&'static str> {
+     Vec::new()
+@@ -213,6 +229,49 @@ mod fault {
          }
      }
  

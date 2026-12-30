@@ -13719,10 +13719,10 @@ index 0000000000..5ad596b624
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
 new file mode 100644
-index 0000000000..915f4eb9eb
+index 00000000..aa7378f1
 --- /dev/null
 +++ b/UI/Haiku/Tab.cpp
-@@ -0,0 +1,1174 @@
+@@ -0,0 +1,1178 @@
 +/*
 + * Copyright (c) 2026, the DeBeOS developers
 + *
@@ -13935,29 +13935,33 @@ index 0000000000..915f4eb9eb
 +    m_view->on_request_dismiss_dialog = [this] { resolve_pending_dialog(false); };
 +
 +    // <input type=file>. WebContent blocks the page until file_picker_closed() answers, so an unset hook would
-+    // hang every file input; a cancel still answers, with an empty selection.
-+    m_view->on_request_file_picker = [this](Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple) {
-+        request_file_picker(accepted_file_types, allow_multiple);
++    // hang every file input; a cancel still answers, with an empty selection. The engine mints the picker id
++    // (threaded back through file_picker_closed); it doubles as the window-protocol id.
++    m_view->on_request_file_picker = [this](u64 picker_id, Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple) {
++        request_file_picker(picker_id, accepted_file_types, allow_multiple);
 +    };
 +
 +    // Native <select> dropdown. The menu itself is a BPopUpMenu built and run on the window thread (nothing here
 +    // may touch a BView); the chosen option id, or none, returns through select_dropdown_closed(). The engine
 +    // holds the control open until exactly one of those arrives.
-+    // The signature gained a leading request_id (threaded back through select_dropdown_closed) and an item_font_size
-+    // (the page's font size for the control; Haiku draws the menu in the system font, so it is not used here).
-+    m_view->on_request_select_dropdown = [this](u64 request_id, Gfx::IntPoint content_position, i32 minimum_width, float, Vector<Web::HTML::SelectItem> items) {
++    // The signature carries a leading request_id (threaded back through select_dropdown_closed), the control's
++    // widget-space rect (its location and width stand in for the old content_position + minimum_width pair) and an
++    // item_font_size (the page's font size for the control; Haiku draws the menu in the system font, so it is not
++    // used here).
++    m_view->on_request_select_dropdown = [this](u64 request_id, Gfx::IntRect select_rect, float, Vector<Web::HTML::SelectItem> items) {
 +        m_select_dropdown_request_id = request_id;
-+        request_select_dropdown(content_position, minimum_width, move(items));
++        request_select_dropdown(select_rect.location(), select_rect.width(), move(items));
 +    };
 +
-+    // <input type=color>: ViewImplementation.h hands us the current color and expects
-+    // color_picker_update(Optional<Color>, Update|Closed) back -- Update on each live change, Closed on dismiss.
-+    m_view->on_request_color_picker = [this](Gfx::Color current_color) {
++    // <input type=color>: ViewImplementation.h hands us the engine's picker id and the current color, and expects
++    // color_picker_update(picker_id, Optional<Color>, Update|Closed) back -- Update on each live change, Closed on
++    // dismiss. The engine's id doubles as the window-protocol id.
++    m_view->on_request_color_picker = [this](u64 picker_id, Gfx::Color current_color) {
 +        if (m_suppress_dialogs_until_navigation) {
-+            m_view->color_picker_update({}, Web::HTML::ColorPickerUpdateState::Closed);
++            m_view->color_picker_update(picker_id, {}, Web::HTML::ColorPickerUpdateState::Closed);
 +            return;
 +        }
-+        m_pending_color_picker_id = m_next_color_picker_id++;
++        m_pending_color_picker_id = picker_id;
 +        BMessage request(kMsgShowColorPicker);
 +        request.AddUInt64("picker", m_pending_color_picker_id);
 +        request.AddInt32("r", current_color.red());
@@ -14665,7 +14669,7 @@ index 0000000000..915f4eb9eb
 +        return;
 +    auto picker_id = m_pending_color_picker_id;
 +    m_pending_color_picker_id = 0;
-+    m_view->color_picker_update({}, Web::HTML::ColorPickerUpdateState::Closed);
++    m_view->color_picker_update(picker_id, {}, Web::HTML::ColorPickerUpdateState::Closed);
 +    BMessage dismiss(kMsgDismissColorPicker);
 +    dismiss.AddUInt64("picker", picker_id);
 +    send(dismiss);
@@ -14675,7 +14679,7 @@ index 0000000000..915f4eb9eb
 +{
 +    if (m_pending_color_picker_id == 0 || picker_id != m_pending_color_picker_id)
 +        return;
-+    m_view->color_picker_update(color, Web::HTML::ColorPickerUpdateState::Update);
++    m_view->color_picker_update(picker_id, color, Web::HTML::ColorPickerUpdateState::Update);
 +}
 +
 +void Tab::color_picker_closed(u64 picker_id, Optional<Gfx::Color> color)
@@ -14683,7 +14687,7 @@ index 0000000000..915f4eb9eb
 +    if (m_pending_color_picker_id == 0 || picker_id != m_pending_color_picker_id)
 +        return;
 +    m_pending_color_picker_id = 0;
-+    m_view->color_picker_update(color, Web::HTML::ColorPickerUpdateState::Closed);
++    m_view->color_picker_update(picker_id, color, Web::HTML::ColorPickerUpdateState::Closed);
 +}
 +
 +void Tab::alert_closed(u64 dialog_id)
@@ -14716,10 +14720,10 @@ index 0000000000..915f4eb9eb
 +// A file input was clicked. Flatten the accept filter for the window and ask it to raise a BFilePanel; the
 +// window answers through file_picker_closed(). The three FileFilter::FileType values (Audio=0, Image=1,
 +// Video=2) travel as "cat" indices, concrete MIME types as "mime", extensions as "ext".
-+void Tab::request_file_picker(Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple)
++void Tab::request_file_picker(u64 picker_id, Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple)
 +{
 +    m_file_picker_pending = true;
-+    m_file_picker_id = m_next_file_picker_id++;
++    m_file_picker_id = picker_id;
 +
 +    BMessage request(kMsgShowFilePicker);
 +    request.AddUInt64("picker", m_file_picker_id);
@@ -14746,7 +14750,7 @@ index 0000000000..915f4eb9eb
 +        if (auto file = WebView::create_selected_file(path); !file.is_error())
 +            selected_files.append(file.release_value());
 +    }
-+    m_view->file_picker_closed(move(selected_files));
++    m_view->file_picker_closed(picker_id, move(selected_files));
 +}
 +
 +// The tab is closing with a picker still open: resolve the view so WebContent is not left blocked, then tell
@@ -14757,7 +14761,7 @@ index 0000000000..915f4eb9eb
 +        return;
 +    auto picker_id = m_file_picker_id;
 +    m_file_picker_pending = false;
-+    m_view->file_picker_closed({});
++    m_view->file_picker_closed(picker_id, {});
 +    BMessage dismiss(kMsgDismissFilePicker);
 +    dismiss.AddUInt64("picker", picker_id);
 +    send(dismiss);
@@ -14899,7 +14903,7 @@ index 0000000000..915f4eb9eb
 +}
 diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
 new file mode 100644
-index 0000000000..cff3c0bb7d
+index 00000000..d5770111
 --- /dev/null
 +++ b/UI/Haiku/Tab.h
 @@ -0,0 +1,176 @@
@@ -15039,7 +15043,7 @@ index 0000000000..cff3c0bb7d
 +    void discard_pending_dialog_after_crash();
 +    void show_dialog(DialogType, Utf16String const& message, Utf16String const& default_text = {});
 +    void resolve_pending_dialog(bool accepted);
-+    void request_file_picker(Web::HTML::FileFilter const&, Web::HTML::AllowMultipleFiles);
++    void request_file_picker(u64 picker_id, Web::HTML::FileFilter const&, Web::HTML::AllowMultipleFiles);
 +    void resolve_pending_file_picker();
 +    void request_select_dropdown(Gfx::IntPoint content_position, i32 minimum_width, Vector<Web::HTML::SelectItem> items);
 +    void resolve_pending_color_picker();
@@ -15057,11 +15061,11 @@ index 0000000000..cff3c0bb7d
 +    u64 m_next_dialog_id { 1 };
 +
 +    bool m_file_picker_pending { false };
++    // The engine's picker ids (ViewImplementation mints them and threads them back through
++    // file_picker_closed / color_picker_update); they double as the window-protocol ids.
 +    u64 m_file_picker_id { 0 };
-+    u64 m_next_file_picker_id { 1 };
 +
 +    u64 m_pending_color_picker_id { 0 };
-+    u64 m_next_color_picker_id { 1 };
 +
 +    WebView::Autocomplete* m_autocomplete { nullptr };
 +    u64 m_autocomplete_token { 0 };

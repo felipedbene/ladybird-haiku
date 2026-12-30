@@ -46,7 +46,7 @@ it on demand from the **Actions** tab (*Run workflow* → pick the integration
 branch), or merge the workflow to `main` early — it is read-only against the
 port and only writes a `catch-up` issue, so landing it ahead of the rest of the
 catch-up is safe. The `port_ref` input controls which branch's patch stack is
-checked (default `catchup/2026.51.1`).
+checked (default `main`).
 
 ### Reading the report
 

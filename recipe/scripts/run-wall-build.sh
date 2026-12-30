@@ -50,6 +50,14 @@ OPTIONAL_PATCHES="ladybird-services-haiku.patch ladybird-wasm-haiku.patch ladybi
 BUILDDIR="${BUILDDIR:-build-599}"
 export CARGO_HOME="${CARGO_HOME:-/boot/home/cargo-599}"
 
+# Rust on Haiku (DeBeOS #638 family): the parallel rustc frontend corrupts
+# crate metadata (ICEs: "Missing SyntaxContext", "no encoded ident for item"),
+# and incremental compilation tickles the same corruption, so every rustc runs
+# single-threaded through the wrapper and incremental stays off. Without these
+# a wall build dies mid-`build` on whichever crate recompiles first.
+export RUSTC_WRAPPER="${RUSTC_WRAPPER:-$RECIPE/scripts/rustc-wrapper.sh}"
+export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+
 # 32 vCPU shared with another builder agent; leave headroom rather than pinning
 # every core.
 JOBS="${JOBS:-24}"

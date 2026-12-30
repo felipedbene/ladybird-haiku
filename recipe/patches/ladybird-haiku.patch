@@ -24,12 +24,31 @@ index 505594cd9b0..f95c987fd53 100644
  #else
      return 0;
  #endif
+diff --git a/AK/kmalloc.cpp b/AK/kmalloc.cpp
+index 021b1ff0..0be24fd0 100644
+--- a/AK/kmalloc.cpp
++++ b/AK/kmalloc.cpp
+@@ -306,7 +306,14 @@ void ak_kmalloc_did_fork()
+     // mimalloc scrambles the links between free blocks with keys that it takes from a random number generator of each
+     // heap. The fork copied the state of those generators, so this process would give its new pages the same keys as
+     // every other copy.
++#    if defined(AK_OS_HAIKU)
++    // DeBeOS/Haiku links the system mimalloc (2.1), which has no mi_thread_reseed_heaps() -- that API is added by
++    // upstream's vcpkg overlay patch (overlay-ports/mimalloc/reseed-heaps.diff, 2.2.7#5). Nothing calls this here:
++    // the fork-based Zygote is compiled only on Linux (LibCore/CMakeLists.txt, LibWebView/Process.cpp), so renderers
++    // on Haiku always spawn from their executable and never inherit another process's heap keys.
++#    else
+     mi_thread_reseed_heaps();
++#    endif
+ }
+ 
+ // MADV_FREE leaves the pages in this process until the system runs short of memory. That pays off when they get reused
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index ff886075f00..5f2dd4ec337 100644
+index b6bb7d28..42938f5b 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -125,6 +125,21 @@ if (NOT (ENABLE_FUZZERS OR ENABLE_COMPILER_EXPLORER_BUILD OR ANDROID OR IOS))
-     add_subdirectory(Utilities)
+@@ -131,6 +131,21 @@ if (NOT (ENABLE_FUZZERS OR ENABLE_COMPILER_EXPLORER_BUILD OR ANDROID OR IOS))
+     endif()
  
      include(CTest)
 +    if (BUILD_TESTING AND NOT ENABLE_QT_UI)
@@ -50,7 +69,7 @@ index ff886075f00..5f2dd4ec337 100644
      if (BUILD_TESTING)
          add_subdirectory(Tests)
      endif()
-@@ -132,10 +147,24 @@ endif()
+@@ -138,10 +153,24 @@ endif()
  
  if (ENABLE_GUI_TARGETS)
      add_subdirectory(Services)
@@ -91,17 +110,35 @@ index 38971f21d04..fc8b83f0c4d 100644
      if (secure == SecureOnly::Yes) {
          result = ::secure_getenv(builder.string_view().characters_without_null_termination());
 diff --git a/Libraries/LibCore/LocalServer.cpp b/Libraries/LibCore/LocalServer.cpp
-index ed8bd875b78..229b94e8b5f 100644
+index ed8bd875..81eec905 100644
 --- a/Libraries/LibCore/LocalServer.cpp
 +++ b/Libraries/LibCore/LocalServer.cpp
-@@ -9,6 +9,7 @@
+@@ -7,8 +7,10 @@
+ #include <LibCore/LocalServer.h>
+ #include <LibCore/Notifier.h>
  #include <LibCore/Socket.h>
++#include <errno.h>
  #include <fcntl.h>
  #include <stdio.h>
 +#include <sys/ioctl.h>
  #include <sys/socket.h>
  #include <sys/stat.h>
  #include <unistd.h>
+@@ -71,6 +73,14 @@ bool LocalServer::listen(ByteString const& address)
+     VERIFY(m_socket.is_valid());
+ #if !defined(AK_OS_MACOS) && !defined(AK_OS_IOS)
+     rc = fchmod(m_socket.fd(), 0600);
++#    ifdef AK_OS_HAIKU
++    // Haiku refuses fchmod() on a socket with EINVAL. The socket has no file
++    // system presence whose mode could be restricted, so treat it as a no-op
++    // success rather than crashing (it took down WebDriver's listening
++    // socket, the one local socket the browser binds).
++    if (rc < 0 && errno == EINVAL)
++        rc = 0;
++#    endif
+     if (rc < 0) {
+         perror("fchmod");
+         VERIFY_NOT_REACHED();
 diff --git a/Libraries/LibHTTP/Rust/src/disk_cache/entry.rs b/Libraries/LibHTTP/Rust/src/disk_cache/entry.rs
 index 3359cc25b94..0e87c524215 100644
 --- a/Libraries/LibHTTP/Rust/src/disk_cache/entry.rs
@@ -116,10 +153,10 @@ index 3359cc25b94..0e87c524215 100644
      #[cfg(target_os = "linux")]
      {
 diff --git a/Meta/CMake/check_for_dependencies.cmake b/Meta/CMake/check_for_dependencies.cmake
-index 0b00650893a..453eea62ca7 100644
+index d836e66c..8586f87e 100644
 --- a/Meta/CMake/check_for_dependencies.cmake
 +++ b/Meta/CMake/check_for_dependencies.cmake
-@@ -133,8 +133,38 @@ find_package(unofficial-angle CONFIG)
+@@ -145,8 +145,38 @@ find_package(unofficial-angle CONFIG)
  if(unofficial-angle_FOUND)
      set(ANGLE_TARGETS unofficial::angle::libEGL unofficial::angle::libGLESv2)
  else()
@@ -160,7 +197,7 @@ index 0b00650893a..453eea62ca7 100644
  endif()
  
  find_package(Git REQUIRED)
-@@ -190,7 +220,11 @@ else()
+@@ -202,7 +232,11 @@ else()
      set(HAS_DIRECTX OFF CACHE BOOL "" FORCE)
  endif()
  
@@ -171,8 +208,8 @@ index 0b00650893a..453eea62ca7 100644
 +# there is none. ENABLE_QT_UI is the correct guard.
 +if (ENABLE_QT_UI AND NOT ANDROID)
      set(LADYBIRD_QT_COMPONENTS Core Gui Widgets)
-     if (NOT APPLE)
-         list(APPEND LADYBIRD_QT_COMPONENTS Positioning)
+     if (LINUX)
+         list(APPEND LADYBIRD_QT_COMPONENTS DBus)
 diff --git a/Meta/CMake/cmake_options.cmake b/Meta/CMake/cmake_options.cmake
 index 54fe2268e58..f6887b609ff 100644
 --- a/Meta/CMake/cmake_options.cmake
@@ -293,13 +330,13 @@ index 1ab98ef2c14..dc2fe65378e 100644
          add_link_options(LINKER:-z,undefs)
      else()
 diff --git a/Meta/CMake/rust_crate.cmake b/Meta/CMake/rust_crate.cmake
-index a71ff570344..a4d7cba3a79 100644
+index 11b3abf7..9b075f9a 100644
 --- a/Meta/CMake/rust_crate.cmake
 +++ b/Meta/CMake/rust_crate.cmake
-@@ -4,6 +4,20 @@ include(rust_toolchain)
+@@ -15,6 +15,20 @@ endif()
  
  # Compiler flags shared by Rust libraries, binaries, and tests.
- set(RUSTC_TARGET_FLAGS -Dwarnings -Csymbol-mangling-version=v0 ${RUSTC_TARGET_CPU_FLAGS} ${RUSTC_TARGET_FRAME_POINTER_FLAGS} ${RUSTC_TARGET_PGO_FLAGS})
+ set(RUSTC_TARGET_FLAGS -Dwarnings -Csymbol-mangling-version=v0 ${RUSTC_TARGET_CPU_FLAGS} ${RUSTC_TARGET_FRAME_POINTER_FLAGS})
 +if (HAIKU)
 +    # DeBeOS/Haiku: rustc's parallel frontend re-enters a metadata lock and
 +    # panics ("lock was already held") when crates compile concurrently, which
@@ -314,10 +351,10 @@ index a71ff570344..a4d7cba3a79 100644
 +    # drop it here; real diagnostics still print, they just do not fail the build.
 +    list(REMOVE_ITEM RUSTC_TARGET_FLAGS -Dwarnings)
 +endif()
- if (LADYBIRD_ENABLE_LTO AND LAGOM_USE_LINKER STREQUAL "lld" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT WIN32)
-     # The static libraries of vcpkg are bitcode in such a build, which rustc needs LLD to link.
-     list(APPEND RUSTC_TARGET_FLAGS -Clink-arg=-fuse-ld=lld)
-@@ -436,8 +450,21 @@ function(_rust_crate_common_setup)
+ if (BUILD_SHARED_LIBS)
+     list(APPEND RUSTC_TARGET_FLAGS --cfg ladybird_shared_libs)
+ endif()
+@@ -497,8 +511,21 @@ function(_rust_crate_common_setup)
      # On Windows, rustc invokes the linker directly with MSVC-style flags, so we must not override it with a
      # compiler driver like clang-cl.
      if (NOT WIN32)
@@ -357,6 +394,23 @@ index 0901ab35fe5..23648bca9c9 100644
  
      pub fn error_string(status: i32) -> String {
          // SAFETY: The system returns a string that lives as long as the process for any status.
+diff --git a/Services/Compositor/SkiaBackendContext.cpp b/Services/Compositor/SkiaBackendContext.cpp
+index a9ba60d8..ab72580d 100644
+--- a/Services/Compositor/SkiaBackendContext.cpp
++++ b/Services/Compositor/SkiaBackendContext.cpp
+@@ -50,7 +50,11 @@ constexpr bool AllocatedWithSystemAllocator<skgpu::VulkanExtensions> = true;
+ 
+ namespace Gfx {
+ 
+-static constexpr size_t skia_resource_cache_limit = 96 * MiB;
++// DeBeOS/Haiku: every user of this constant sits inside a GPU-backend block
++// (USE_DIRECTX / USE_VULKAN / AK_OS_MACOS). None of those compiles on a
++// CPU-raster-only platform, and -Werror turns the then-unused constant into
++// a build break, so mark it maybe_unused.
++static constexpr size_t skia_resource_cache_limit [[maybe_unused]] = 96 * MiB;
+ static constexpr auto skia_deferred_cleanup_interval = AK::Duration::from_seconds(1);
+ static constexpr auto skia_aggressive_cleanup_interval = AK::Duration::from_seconds(2);
+ #ifdef AK_OS_MACOS
 diff --git a/Libraries/LibWebView/Process.cpp b/Libraries/LibWebView/Process.cpp
 index dcd5cf10e6f..ced4f327b7f 100644
 --- a/Libraries/LibWebView/Process.cpp

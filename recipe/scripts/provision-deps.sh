@@ -66,13 +66,20 @@ mkdir -p $PREFIX/lib/pkgconfig $PREFIX/include/wuffs
 #    old devel has to come off first. `|| true` because `pkgman uninstall` of an
 #    absent package is also an error (`Name not found`), which is the normal case
 #    on a fresh builder (issue 731).
+#    `libyuv` is wg:media's runtime-only pool package (lib:libyuv, no devel
+#    subpackage yet). check_for_dependencies.cmake at 2026.52.1 runs
+#    find_library(LIBYUV_LIBRARY yuv REQUIRED) for every configure (it moved
+#    there from Services/CameraServer), and CMake resolves it from
+#    /boot/system/lib, so the runtime package satisfies the link requirement;
+#    the matching headers are staged into $PREFIX by step 3f below.
 pkgman uninstall -y libavif_devel || true
 pkgman install -y \
   libfmt_devel mimalloc_devel libsdl3_devel \
   fontconfig_devel libedit_devel harfbuzz_devel freetype_devel \
   libpng16_devel libjpeg_turbo_devel libwebp_devel brotli_devel woff2_devel \
   openssl3_devel curl_devel libxml2_devel sqlite_devel zlib_devel libpsl_devel \
-  dav1d_devel libavif1.0_devel libdwarf_devel icu74_devel mesa_devel dejavu
+  dav1d_devel libavif1.0_devel libdwarf_devel icu74_devel mesa_devel dejavu \
+  libyuv
 
 # 1b. Assert the AVIF header LibImageDecoders will actually see, not the version
 #     macro alone: a 1.x header installed without the decoder field Ladybird

@@ -4,7 +4,7 @@ Moves the Haiku chrome onto the upstream PermissionManager added in 2026.51.1.
 Applies after ladybird-haiku-ui.patch and ladybird-622.patch (OPTIONAL_PATCHES
 slot "permissions").
 
-- Wires WebViewBridge::on_request_permission / on_cancel_permission_prompt in
+- Wires WebViewBridge::on_request_permission / on_cancel_permission_prompts in
   Tab::install_view_callbacks. The engine routes a site's camera / geolocation /
   microphone / notification permission request through request_permission_prompt
   (WebContentClient, direct channel -- the Hub is not required on Haiku); the Tab
@@ -279,7 +279,7 @@ index 0000000..b4e44a6
 +
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
-index 798956e..49d1e9c 100644
+index aa7378f1..517e4fa8 100644
 --- a/UI/Haiku/Tab.cpp
 +++ b/UI/Haiku/Tab.cpp
 @@ -31,6 +31,7 @@
@@ -311,7 +311,7 @@ index 798956e..49d1e9c 100644
  Tab::Tab(WindowModel& model, u64 id, Gfx::IntSize initial_viewport, Optional<WebView::CanonicalTraversable&> traversable)
      : m_model(model)
      , m_id(id)
-@@ -346,6 +361,39 @@ void Tab::install_view_callbacks()
+@@ -350,6 +365,42 @@ void Tab::install_view_callbacks()
          message.AddString("initiator", initiator.characters());
          send(message);
      };
@@ -335,23 +335,26 @@ index 798956e..49d1e9c 100644
 +        send(message);
 +    };
 +
-+    // The page withdrew a request whose prompt is still up (it navigated away, or settled the permission elsewhere).
-+    // Drop the pending entry so its late BAlert reply is ignored; the engine no longer waits, so nothing is settled.
-+    m_view->on_cancel_permission_prompt = [this](WebView::PermissionPromptRequest const& request) {
-+        Optional<u64> matched;
-+        for (auto& entry : m_pending_permission_prompts) {
-+            if (entry.value.request.is_same_request_as(request)) {
-+                matched = entry.key;
-+                break;
++    // The page withdrew requests whose prompts are still up (it navigated away, or settled the permission
++    // elsewhere). Upstream now batches the withdrawn requests into one callback. Drop each pending entry so its
++    // late BAlert reply is ignored; the engine no longer waits, so nothing is settled.
++    m_view->on_cancel_permission_prompts = [this](ReadonlySpan<WebView::PermissionPromptRequest> requests) {
++        for (auto const& request : requests) {
++            Optional<u64> matched;
++            for (auto& entry : m_pending_permission_prompts) {
++                if (entry.value.request.is_same_request_as(request)) {
++                    matched = entry.key;
++                    break;
++                }
 +            }
++            if (matched.has_value())
++                m_pending_permission_prompts.remove(*matched);
 +        }
-+        if (matched.has_value())
-+            m_pending_permission_prompts.remove(*matched);
 +    };
  }
  
  // Build a native context menu from one WebView::ContextMenuRequest and hand it to the window (issue #12). The engine
-@@ -1167,4 +1215,68 @@ void Tab::resolve_pending_external_url_requests()
+@@ -1175,4 +1226,68 @@ void Tab::resolve_pending_external_url_requests()
      m_pending_external_url_requests.clear();
  }
  
@@ -421,7 +424,7 @@ index 798956e..49d1e9c 100644
 +
  }
 diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
-index cff3c0b..28fd7d6 100644
+index d5770111..18963709 100644
 --- a/UI/Haiku/Tab.h
 +++ b/UI/Haiku/Tab.h
 @@ -104,6 +104,18 @@ public:
@@ -449,7 +452,7 @@ index cff3c0b..28fd7d6 100644
      u64 m_next_external_url_id { 1 };
 +
 +    // Permission prompts in flight: the engine's request and its on_outcome callback, keyed by the id carried to the
-+    // window and back. on_cancel_permission_prompt drops the matching entry without answering (the engine has already
++    // window and back. on_cancel_permission_prompts drops the matching entries without answering (the engine has already
 +    // withdrawn), so a late BAlert reply for it is ignored.
 +    struct PendingPermissionPrompt {
 +        WebView::PermissionPromptRequest request;
