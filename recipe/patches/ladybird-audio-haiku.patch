@@ -62,12 +62,12 @@ index 0000000..a6dd732
 +
 +}
 diff --git a/Services/AudioServer/CMakeLists.txt b/Services/AudioServer/CMakeLists.txt
-index 89b3b38..be6d949 100644
+index c5ed733d..4aa5e4d1 100644
 --- a/Services/AudioServer/CMakeLists.txt
 +++ b/Services/AudioServer/CMakeLists.txt
-@@ -56,8 +56,25 @@ elseif (LADYBIRD_AUDIO_BACKEND STREQUAL "WASAPI")
-     target_sources(audioserverservice PRIVATE PlaybackStreamWasapi.cpp)
-     target_compile_definitions(audioserverservice PRIVATE AUDIOSERVER_PLAYBACK_BACKEND=1)
+@@ -60,8 +60,25 @@ elseif (LADYBIRD_AUDIO_BACKEND STREQUAL "WASAPI")
+     )
+     target_compile_definitions(audioserverservice PRIVATE AUDIOSERVER_PLAYBACK_BACKEND=1 AUDIOSERVER_CAPTURE_BACKEND=1 AUDIOSERVER_DEVICE_WATCH=1)
      target_link_libraries(audioserverservice PRIVATE ole32 avrt winmm)
 +elseif (LADYBIRD_AUDIO_BACKEND STREQUAL "HAIKU")
 +    # Playback goes through BSoundPlayer (Haiku Media Kit). Device enumeration

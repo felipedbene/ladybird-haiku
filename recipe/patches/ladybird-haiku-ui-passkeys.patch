@@ -905,12 +905,12 @@ index 00000000000..6c9135945e3
 +
 +}
 diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
-index 49d1e9c112d..14f7ba8935c 100644
+index e7328404..89d8ef00 100644
 --- a/UI/Haiku/Tab.cpp
 +++ b/UI/Haiku/Tab.cpp
-@@ -394,6 +394,86 @@ void Tab::install_view_callbacks()
-         if (matched.has_value())
-             m_pending_permission_prompts.remove(*matched);
+@@ -406,6 +406,86 @@ void Tab::install_view_callbacks()
+                 m_pending_permission_prompts.remove(*matched);
+         }
      };
 +
 +    // WebAuthn passkey ceremony (issue #52). A page's navigator.credentials.create()/get() runs a ceremony in the
@@ -995,7 +995,7 @@ index 49d1e9c112d..14f7ba8935c 100644
  }
  
  // Build a native context menu from one WebView::ContextMenuRequest and hand it to the window (issue #12). The engine
-@@ -1279,4 +1359,39 @@ void Tab::reset_site_permissions()
+@@ -1295,4 +1375,39 @@ void Tab::reset_site_permissions()
      m_view->reset_site_permissions(origin);
  }
  
@@ -1036,7 +1036,7 @@ index 49d1e9c112d..14f7ba8935c 100644
 +
  }
 diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
-index 28fd7d6e3b1..7a85aebe156 100644
+index 18963709..52d6cf8e 100644
 --- a/UI/Haiku/Tab.h
 +++ b/UI/Haiku/Tab.h
 @@ -116,6 +116,15 @@ public:
