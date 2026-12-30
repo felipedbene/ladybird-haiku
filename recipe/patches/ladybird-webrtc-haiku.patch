@@ -53449,3 +53449,16 @@ index 00000000..305fc779
 +    assert_eq!(group.gid, group_id);
 +    assert_eq!(group.name, "wheel");
 +}
+diff --git a/Cargo.lock b/Cargo.lock
+index 5da53620756..a1f86d04b7e 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2729,8 +2729,6 @@ dependencies = [
+ [[package]]
+ name = "nix"
+ version = "0.31.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+ dependencies = [
+  "bitflags 2.13.2",
+  "cfg-if",
