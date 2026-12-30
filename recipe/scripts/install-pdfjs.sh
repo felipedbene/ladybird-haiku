@@ -29,9 +29,11 @@ SRC="${SRC:-/boot/home/lb}"
 EMBED_PATCH="${2:-$SRC/Meta/CMake/vcpkg/overlay-ports/pdfjs/0001-ladybird-embed.patch}"
 TRANSPORT="$SRC/Base/res/ladybird/pdfjs/pdfjs-ladybird-transport.mjs"
 
-# Keep in step with Meta/CMake/vcpkg/overlay-ports/pdfjs/portfile.cmake.
-VERSION="5.6.205"
-SHA512="66fecdb8a80d013b592c361e85abd7eeea5bc35f0131b771cc25a1878d7737704458dc715670aace3c7d3437f85388dff04796fe117eef01be81fd0d192f73a2"
+# Keep in step with Meta/CMake/vcpkg/overlay-ports/pdfjs/portfile.cmake
+# (version from the port's vcpkg.json; 6.5.438 is what the 2026.5x embed patch
+# is cut against -- the old 5.6.205 viewer no longer takes its hunks).
+VERSION="6.5.438"
+SHA512="708da0d1e90058bfb974991c39fa46dbd81fa1882003d05964071be753866dc2502ff21c135170b42a915ad4704f9969863f2d0ce78f55658adc4a67b776779e"
 URL="https://github.com/mozilla/pdf.js/releases/download/v${VERSION}/pdfjs-${VERSION}-dist.zip"
 
 work="$(mktemp -d /boot/home/pdfjs-work.XXXXXX)"
