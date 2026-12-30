@@ -5,17 +5,17 @@ why the dependency split is what it is. The general native-packaging workflow is
 in [`graviton/docs/packages/native-package-creation.md`](https://github.com/felipedbene/Haiku-Graviton/blob/graviton/graviton/docs/packages/native-package-creation.md);
 this document only records what is specific to Ladybird.
 
-Upstream reference point: Ladybird `90998c5d`. There are no release tags, so the
-package version follows the haikuports git-snapshot convention:
-`ladybird-0~git90998c5d-2-arm64.hpkg` (revision 2 changed only the libpng
-requirement; see below).
+Upstream reference point: tagged Ladybird releases (currently `2026.52.1`), so
+the package takes the upstream version directly: `ladybird-2026.52.1-1-arm64.hpkg`.
+(Before upstream tagged releases the version followed the haikuports
+git-snapshot convention, `ladybird-0~git90998c5d-9` being the last.)
 
 ## Two scripts
 
 | Script | Produces |
 |---|---|
 | `build-dep-packages.sh` | the five dependency pool packages (`icu78`, `libtommath`, `simdjson`, `libpng16`, `ffmpeg7`) |
-| `build-package.sh` | `ladybird-0~git90998c5d-2-arm64.hpkg` |
+| `build-package.sh` | `ladybird-<version>-<revision>-arm64.hpkg` (defaults in the script; currently `ladybird-2026.52.1-1-arm64.hpkg`) |
 
 Both run on the builder, against the CMake build tree (`bin/`, `lib/`,
 `share/Lagom`) and the external dependency prefix the build used. Run
