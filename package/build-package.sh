@@ -158,6 +158,13 @@ done
 for b in ladybird-audio ladybird-video ladybird-media ladybird-camera ladybird-webrtc; do
     copy_one "$b" optional
 done
+# ladybird-driver spawns the browser as lowercase "ladybird" NEXT TO ITSELF
+# (<prefix>/bin/ladybird), while the chrome binary is "Ladybird" by Be
+# convention -- without this name every WebDriver session dies at posix_spawn
+# ENOENT (the build tree papers over it with an untracked symlink). A symlink
+# is fine here, unlike the $R/bin launchers: it lives in the binary's own
+# directory, so $ORIGIN still resolves to apps/Ladybird/bin through it.
+ln -s Ladybird "$P/bin/ladybird"
 
 # --- 2. Ladybird's own libraries --------------------------------------------
 # copy_lib <srcfile>: copy a real .so and recreate every SONAME symlink that
