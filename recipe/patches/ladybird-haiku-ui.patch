@@ -4776,12 +4776,12 @@ index 0000000000..bff873df0e
 +# gate. LibUnicode matches UI/Qt's link set for these stores.
 +target_link_libraries(ladybird PRIVATE be tracker translation LibFileSystem LibDatabase LibUnicode)
 +
-+# OUTPUT_NAME "Ladybird" (WebDriver launches a binary of that name,
-+# Services/WebDriver/main.cpp) and share/Lagom resources in the build tree.
++# OUTPUT_NAME pin and share/Lagom resources in the build tree. NB: WebDriver
++# spawns the LOWERCASE "ladybird" (main.cpp, get_paths_for_helper_process).
 +create_ladybird_bundle(ladybird)
 +# DeBeOS: at 2026.51.1 create_ladybird_bundle() leaves the Haiku output name as
-+# the lowercase target name; WebDriver, the package, Ladybird.rsrc and Deskbar
-+# all expect "Ladybird", so pin it explicitly.
++# the lowercase target name; the package, Ladybird.rsrc and Deskbar expect
++# "Ladybird" by Be convention, so pin it (the driver's name is a bin/ symlink).
 +set_target_properties(ladybird PROPERTIES OUTPUT_NAME "Ladybird")
 +
 +# Application identity: signature, launch flags, version, supported types and
