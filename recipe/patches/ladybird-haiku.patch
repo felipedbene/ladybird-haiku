@@ -24,25 +24,6 @@ index 505594cd9b0..f95c987fd53 100644
  #else
      return 0;
  #endif
-diff --git a/AK/kmalloc.cpp b/AK/kmalloc.cpp
-index 021b1ff0..0be24fd0 100644
---- a/AK/kmalloc.cpp
-+++ b/AK/kmalloc.cpp
-@@ -306,7 +306,14 @@ void ak_kmalloc_did_fork()
-     // mimalloc scrambles the links between free blocks with keys that it takes from a random number generator of each
-     // heap. The fork copied the state of those generators, so this process would give its new pages the same keys as
-     // every other copy.
-+#    if defined(AK_OS_HAIKU)
-+    // DeBeOS/Haiku links the system mimalloc (2.1), which has no mi_thread_reseed_heaps() -- that API is added by
-+    // upstream's vcpkg overlay patch (overlay-ports/mimalloc/reseed-heaps.diff, 2.2.7#5). Nothing calls this here:
-+    // the fork-based Zygote is compiled only on Linux (LibCore/CMakeLists.txt, LibWebView/Process.cpp), so renderers
-+    // on Haiku always spawn from their executable and never inherit another process's heap keys.
-+#    else
-     mi_thread_reseed_heaps();
-+#    endif
- }
- 
- // MADV_FREE leaves the pages in this process until the system runs short of memory. That pays off when they get reused
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index b6bb7d28..42938f5b 100644
 --- a/CMakeLists.txt
@@ -211,10 +192,10 @@ index d836e66c..8586f87e 100644
      if (LINUX)
          list(APPEND LADYBIRD_QT_COMPONENTS DBus)
 diff --git a/Meta/CMake/cmake_options.cmake b/Meta/CMake/cmake_options.cmake
-index 54fe2268e58..f6887b609ff 100644
+index e45b5cf4c..987a2070b 100644
 --- a/Meta/CMake/cmake_options.cmake
 +++ b/Meta/CMake/cmake_options.cmake
-@@ -34,6 +34,15 @@ else()
+@@ -35,6 +35,15 @@ else()
  endif()
  
  option(ENABLE_GUI_TARGETS "Enable building GUI targets" ON)
@@ -228,8 +209,8 @@ index 54fe2268e58..f6887b609ff 100644
 +    message(FATAL_ERROR "ENABLE_QT_UI and ENABLE_HAIKU_UI are mutually exclusive: each defines the `ladybird` target")
 +endif()
  option(LADYBIRD_BUILD_QT "Build and bundle Qt with vcpkg on Linux" OFF)
+ option(LADYBIRD_BUNDLED_QT "Qt is built for and shipped with Ladybird, as in the Flatpak, rather than the system's" OFF)
  option(ENABLE_INSTALL_HEADERS "Enable installing headers" ON)
- option(ENABLE_INSTALL_FREEDESKTOP_FILES "Enable installing .desktop and .service files" ${freedesktop_files_default})
 diff --git a/Meta/CMake/compile_options.cmake b/Meta/CMake/compile_options.cmake
 index 1ab98ef2c14..dc2fe65378e 100644
 --- a/Meta/CMake/compile_options.cmake

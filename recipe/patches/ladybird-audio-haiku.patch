@@ -62,13 +62,13 @@ index 0000000..a6dd732
 +
 +}
 diff --git a/Services/AudioServer/CMakeLists.txt b/Services/AudioServer/CMakeLists.txt
-index c5ed733d..4aa5e4d1 100644
+index 34f45ff24..8a8edf7d4 100644
 --- a/Services/AudioServer/CMakeLists.txt
 +++ b/Services/AudioServer/CMakeLists.txt
 @@ -60,8 +60,25 @@ elseif (LADYBIRD_AUDIO_BACKEND STREQUAL "WASAPI")
      )
      target_compile_definitions(audioserverservice PRIVATE AUDIOSERVER_PLAYBACK_BACKEND=1 AUDIOSERVER_CAPTURE_BACKEND=1 AUDIOSERVER_DEVICE_WATCH=1)
-     target_link_libraries(audioserverservice PRIVATE ole32 avrt winmm)
+     target_link_libraries(audioserverservice PRIVATE ole32 avrt mmdevapi winmm)
 +elseif (LADYBIRD_AUDIO_BACKEND STREQUAL "HAIKU")
 +    # Playback goes through BSoundPlayer (Haiku Media Kit). Device enumeration
 +    # reports the single system mixer output. Capture is not wired up, so

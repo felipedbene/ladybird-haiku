@@ -40,7 +40,10 @@ CORE_PATCH="$RECIPE/patches/ladybird-haiku.patch"
 #                                                 (replaces the removed Cranelift)
 #   ladybird-audio-haiku.patch      wg:media     (#46) LibAudio/AudioServer backend
 #   ladybird-haiku-ui.patch         wg:chrome    (#48) UI/Haiku on new LibWebView
-OPTIONAL_PATCHES="ladybird-services-haiku.patch ladybird-wasm-haiku.patch ladybird-audio-haiku.patch ladybird-net-haiku.patch ladybird-webrtc-haiku.patch ladybird-haiku-ui.patch ladybird-622.patch ladybird-haiku-ui-permissions.patch ladybird-haiku-ui-notifications.patch ladybird-haiku-ui-session.patch ladybird-haiku-ui-pip.patch ladybird-haiku-ui-passkeys.patch ladybird-haiku-ui-extensions.patch"
+#   ladybird-haiku-ui-2026.53.1.patch            (#98) UI/Haiku on the 2026.53.1 LibWebView
+#                                                 APIs (NavigationFromPage, id-based context
+#                                                 menus, FileDownloader, dialog origins)
+OPTIONAL_PATCHES="ladybird-services-haiku.patch ladybird-wasm-haiku.patch ladybird-audio-haiku.patch ladybird-net-haiku.patch ladybird-webrtc-haiku.patch ladybird-haiku-ui.patch ladybird-622.patch ladybird-haiku-ui-permissions.patch ladybird-haiku-ui-notifications.patch ladybird-haiku-ui-session.patch ladybird-haiku-ui-pip.patch ladybird-haiku-ui-passkeys.patch ladybird-haiku-ui-extensions.patch ladybird-haiku-ui-2026.53.1.patch"
 
 # A build tree and cargo home unique to this driver. cargo's target-dir locking
 # is a silent no-op on Haiku (DeBeOS #638: std's File::lock answers
@@ -364,12 +367,18 @@ phase_configure() {
 	# ON once UI/Haiku is rebased onto the new LibWebView. ENABLE_CRANELIFT_JIT
 	# is gone -- Cranelift/WasmCompiler were removed upstream (bc27e72565); the
 	# replacement Rust Wasm / LibJS JIT is wg:jit's ladybird-wasm-haiku.patch.
+	# LADYBIRD_CARGO_REPLAY (new at 2026.53.1, default ON off-Windows) replays
+	# recorded cargo commands including raw `ln` HARD links; BFS has no hard
+	# links, so every replayed crate fails with "ln: Operation not allowed".
+	# Plain cargo has a copy fallback and works, so turn the replay OFF. The
+	# durable fix is a copy fallback in upstream Meta/CargoReplay/record.py.
 	HAIKU_UI="${HAIKU_UI:-OFF}"
 	cmake -G Ninja -B "$BUILDDIR" -S . \
 		-DCMAKE_BUILD_TYPE=Release \
 		-DENABLE_LTO_FOR_RELEASE=OFF \
 		-DENABLE_QT_UI=OFF \
 		-DENABLE_HAIKU_UI="$HAIKU_UI" \
+		-DLADYBIRD_CARGO_REPLAY=OFF \
 		-DENABLE_JS_JIT=ON \
 		-DBUILD_TESTING=OFF \
 		-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \

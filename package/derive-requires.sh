@@ -39,15 +39,21 @@ mkdir -p "$OUT"
 LIBDIRS="/boot/system/lib /boot/system/develop/lib"
 
 # soname-prefix|requires expression
+# The ffmpeg floors are the SONAMEs of the ffmpeg n7.1 the recipe builds
+# (run-ffmpeg.sh) and the payload links (measured NEEDED: libavcodec.so.61,
+# libavutil.so.59, libswresample.so.5), which the pool's ffmpeg7 package
+# provides (compatible >= 61/59/5). #96's ffmpeg-9 floors (>= 63/61/7) made
+# the package unresolvable against ffmpeg7; restore them only when the recipe
+# actually moves to ffmpeg 9.
 POLICY='libicuuc.so|lib:libicuuc >= 78
 libicui18n.so|lib:libicui18n >= 78
 libicudata.so|lib:libicudata >= 78
 libtommath.so|lib:libtommath >= 1.3
 libsimdjson.so|lib:libsimdjson >= 34
-libavcodec.so|lib:libavcodec >= 63
-libavformat.so|lib:libavformat >= 63
-libavutil.so|lib:libavutil >= 61
-libswresample.so|lib:libswresample >= 7
+libavcodec.so|lib:libavcodec >= 61
+libavformat.so|lib:libavformat >= 61
+libavutil.so|lib:libavutil >= 59
+libswresample.so|lib:libswresample >= 5
 libpng16.so|libpng16_apng >= 1.6.53'
 
 # package|reason -- dependencies no DT_NEEDED entry reveals.
