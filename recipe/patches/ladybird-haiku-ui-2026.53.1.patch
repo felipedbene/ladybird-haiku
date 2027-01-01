@@ -1,0 +1,384 @@
+diff --git a/UI/Haiku/Application.cpp b/UI/Haiku/Application.cpp
+index e0f8adebc..563e6529b 100644
+--- a/UI/Haiku/Application.cpp
++++ b/UI/Haiku/Application.cpp
+@@ -346,7 +346,7 @@ void Application::stop_haiku_application()
+     m_be_application_thread = -1;
+ }
+ 
+-WindowModel& Application::new_window(Vector<URL::URL> const& initial_urls, Optional<Web::HTML::PreparedNavigationDescriptor> initial_navigation, WebView::IsPrivate is_private)
++WindowModel& Application::new_window(Vector<URL::URL> const& initial_urls, Optional<WebView::WebContentPage::NavigationFromPage> initial_navigation, WebView::IsPrivate is_private)
+ {
+     VERIFY(is_core_thread());
+     auto id = m_next_window_id++;
+@@ -454,8 +454,19 @@ void Application::request_quit()
+ {
+     if (m_quitting)
+         return;
+-    if (file_downloader().has_unresumable_downloads()) {
+-        // Mirrors Qt's confirm_stop_active_downloads (UI/Qt/Application.cpp:685-707), asynchronously: the window
++    // FileDownloader lost has_unresumable_downloads() at 2026.53.1; reconstruct it the way
++    // Qt's RemoteDownloads::has_unresumable_downloads does, over the in-process downloader.
++    auto has_unresumable_downloads = [&] {
++        if (file_downloader().has_detached_downloads())
++            return true;
++        for (auto const& download : file_downloader().downloads()) {
++            if (WebView::FileDownloader::status_is_active(download.status) && !download.can_resume_after_quit())
++                return true;
++        }
++        return false;
++    };
++    if (has_unresumable_downloads()) {
++        // Mirrors Qt's quit-time download gating, asynchronously: the window
+         // shows a BAlert and posts quit_confirmed() back only if the user accepts.
+         if (auto* window = active_window_if_any()) {
+             window->confirm_quit("Downloads in progress cannot be resumed after Ladybird quits."sv);
+@@ -560,7 +571,7 @@ void Application::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate
+     new_window({ url }, {}, is_private);
+ }
+ 
+-void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const*) const
++void Application::open_navigation_in_new_tab(WebView::WebContentPage::NavigationFromPage navigation, Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const*) const
+ {
+     if (auto* window = active_window_if_any()) {
+         window->create_new_tab(activate_tab).view().load(move(navigation));
+@@ -569,7 +580,7 @@ void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescri
+     const_cast<Application&>(*this).new_window({}, move(navigation));
+ }
+ 
+-void Application::open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate is_private)
++void Application::open_navigation_in_new_window(WebView::WebContentPage::NavigationFromPage navigation, WebView::IsPrivate is_private)
+ {
+     new_window({}, move(navigation), is_private);
+ }
+diff --git a/UI/Haiku/Application.h b/UI/Haiku/Application.h
+index eb5bfb4f0..22bf74d6e 100644
+--- a/UI/Haiku/Application.h
++++ b/UI/Haiku/Application.h
+@@ -67,7 +67,7 @@ public:
+     void stop_haiku_application();
+ 
+     // [C] Window bookkeeping.
+-    WindowModel& new_window(Vector<URL::URL> const& initial_urls, Optional<Web::HTML::PreparedNavigationDescriptor> initial_navigation = {}, WebView::IsPrivate = WebView::IsPrivate::No);
++    WindowModel& new_window(Vector<URL::URL> const& initial_urls, Optional<WebView::WebContentPage::NavigationFromPage> initial_navigation = {}, WebView::IsPrivate = WebView::IsPrivate::No);
+ 
+     // [C] Profiles (issue #7): launch a separate Ladybird process bound to a named profile. The engine gives each
+     // profile its own config + data directory and routes it to its own process by profile identity
+@@ -142,8 +142,8 @@ private:
+     virtual void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab, WebView::ViewImplementation const* source_view = nullptr) const override;
+     virtual void open_urls_in_new_tabs(ReadonlySpan<URL::URL>) const override;
+     virtual void open_url_in_new_window(URL::URL const&, WebView::IsPrivate) override;
+-    virtual void open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor, Web::HTML::ActivateTab, WebView::ViewImplementation const* source_view = nullptr) const override;
+-    virtual void open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor, WebView::IsPrivate) override;
++    virtual void open_navigation_in_new_tab(WebView::WebContentPage::NavigationFromPage, Web::HTML::ActivateTab, WebView::ViewImplementation const* source_view = nullptr) const override;
++    virtual void open_navigation_in_new_window(WebView::WebContentPage::NavigationFromPage, WebView::IsPrivate) override;
+ 
+     // Haiku has no OS location service, so the engine must route geolocation to the provider installed in
+     // main() (install_haiku_geolocation_provider), not to an OS backend. (Replaces the removed
+diff --git a/UI/Haiku/Tab.cpp b/UI/Haiku/Tab.cpp
+index 89d8ef00a..ddcf7f7cf 100644
+--- a/UI/Haiku/Tab.cpp
++++ b/UI/Haiku/Tab.cpp
+@@ -203,21 +203,21 @@ void Tab::install_view_callbacks()
+ 
+     // JavaScript dialogs. WebContentPage records a pending dialog before calling these hooks
+     // (WebContentPage.cpp:2256-2265), so leaving them unset would hang the page on alert().
+-    m_view->on_request_alert = [this](Utf16String const& message) {
++    m_view->on_request_alert = [this](URL::Origin const&, Utf16String const& message) {
+         if (m_suppress_dialogs_until_navigation) {
+             m_view->alert_closed();
+             return;
+         }
+         show_dialog(DialogType::Alert, message);
+     };
+-    m_view->on_request_confirm = [this](Utf16String const& message) {
++    m_view->on_request_confirm = [this](URL::Origin const&, Utf16String const& message) {
+         if (m_suppress_dialogs_until_navigation) {
+             m_view->confirm_closed(false);
+             return;
+         }
+         show_dialog(DialogType::Confirm, message);
+     };
+-    m_view->on_request_prompt = [this](Utf16String const& message, Utf16String const& default_text) {
++    m_view->on_request_prompt = [this](URL::Origin const&, Utf16String const& message, Utf16String const& default_text) {
+         if (m_suppress_dialogs_until_navigation) {
+             m_view->prompt_closed({});
+             return;
+@@ -232,8 +232,9 @@ void Tab::install_view_callbacks()
+     // <input type=file>. WebContent blocks the page until file_picker_closed() answers, so an unset hook would
+     // hang every file input; a cancel still answers, with an empty selection. The engine mints the picker id
+     // (threaded back through file_picker_closed); it doubles as the window-protocol id.
+-    m_view->on_request_file_picker = [this](u64 picker_id, Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple) {
+-        request_file_picker(picker_id, accepted_file_types, allow_multiple);
++    // 2026.53.1: the engine no longer mints a picker id; the window protocol keeps one of its own.
++    m_view->on_request_file_picker = [this](Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple) {
++        request_file_picker(m_file_picker_id + 1, accepted_file_types, allow_multiple);
+     };
+ 
+     // Native <select> dropdown. The menu itself is a BPopUpMenu built and run on the window thread (nothing here
+@@ -243,8 +244,7 @@ void Tab::install_view_callbacks()
+     // widget-space rect (its location and width stand in for the old content_position + minimum_width pair) and an
+     // item_font_size (the page's font size for the control; Haiku draws the menu in the system font, so it is not
+     // used here).
+-    m_view->on_request_select_dropdown = [this](u64 request_id, Gfx::IntRect select_rect, float, Vector<Web::HTML::SelectItem> items) {
+-        m_select_dropdown_request_id = request_id;
++    m_view->on_request_select_dropdown = [this](Gfx::IntRect select_rect, float, Vector<Web::HTML::SelectItem> items) {
+         request_select_dropdown(select_rect.location(), select_rect.width(), move(items));
+     };
+ 
+@@ -332,11 +332,8 @@ void Tab::install_view_callbacks()
+     // The result of a line typed at the console prompt (js_console_input). The payload changed from a JsonValue to a
+     // WebView::DebuggerValue (the DevTools debugger grip): a typed union of undefined/null/boolean/number/string/
+     // bigint/object. Flatten it to a display string the console window can show without a LibWebView type.
+-    m_view->on_received_js_console_result = [this](WebView::DebuggerValue result) {
+-        BMessage message(kMsgConsoleResult);
+-        message.AddString("text", debugger_value_to_display_string(result).characters());
+-        send(message);
+-    };
++    // 2026.53.1: the console result arrives through js_console_input's completion callback
++    // (see Tab::js_console_input) instead of an on_received_js_console_result hook.
+ 
+     // Theme-color: tint the window chrome with the page's <meta name=theme-color>. Color::Transparent
+     // (alpha 0) is the engine's "no theme-color" signal (Document::obtain_theme_color), so it reverts to the
+@@ -393,18 +390,10 @@ void Tab::install_view_callbacks()
+     // The page withdrew requests whose prompts are still up (it navigated away, or settled the permission
+     // elsewhere). Upstream now batches the withdrawn requests into one callback. Drop each pending entry so its
+     // late BAlert reply is ignored; the engine no longer waits, so nothing is settled.
+-    m_view->on_cancel_permission_prompts = [this](ReadonlySpan<WebView::PermissionPromptRequest> requests) {
+-        for (auto const& request : requests) {
+-            Optional<u64> matched;
+-            for (auto& entry : m_pending_permission_prompts) {
+-                if (entry.value.request.is_same_request_as(request)) {
+-                    matched = entry.key;
+-                    break;
+-                }
+-            }
+-            if (matched.has_value())
+-                m_pending_permission_prompts.remove(*matched);
+-        }
++    m_view->on_cancel_permission_prompts = [this] {
++        // 2026.53.1: the engine withdraws all outstanding prompts at once, so drop every pending
++        // entry; their late BAlert replies are ignored and the engine no longer waits on them.
++        m_pending_permission_prompts.clear();
+     };
+ 
+     // WebAuthn passkey ceremony (issue #52). A page's navigator.credentials.create()/get() runs a ceremony in the
+@@ -537,25 +526,22 @@ void Tab::handle_context_menu_request(WebView::ContextMenuRequest const& request
+         menu.AddMessage("item", &entry);
+     };
+ 
+-    auto add_open_url_actions = [&](URL::URL const& url, Optional<Web::HTML::PreparedNavigationDescriptor> const& navigation) {
+-        add_item("Open Link in New Tab", true, [this, url, navigation] {
+-            if (navigation.has_value())
+-                m_view->open_navigation_in_new_tab(*navigation, Web::HTML::ActivateTab::No);
+-            else
+-                m_view->open_url_in_new_tab(url, Web::HTML::ActivateTab::No);
+-        });
++    // 2026.53.1 replaced descriptor-carrying context-menu requests with an id-based protocol: the UI
++    // names the request and a (target, action) pair, and the engine performs the navigation it prepared.
++    auto do_navigation_action = [&](WebView::ContextMenuNavigationTarget target, WebView::ContextMenuNavigationAction action) -> Function<void()> {
++        return [this, id = request.id, target, action] { m_view->do_context_menu_navigation_action(id, target, action); };
++    };
++
++    // The user selected the URL as text, so it's opened from the browser's UI rather than from the page.
++    auto add_open_url_actions = [&](URL::URL const& url) {
++        add_item("Open Link in New Tab", true, [this, url] { m_view->open_url_in_new_tab(url, Web::HTML::ActivateTab::No); });
+         if (m_view->is_private() == WebView::IsPrivate::No) {
+-            add_item("Open Link in New Window", true, [this, url, navigation] {
+-                if (navigation.has_value())
+-                    m_view->open_navigation_in_new_window(*navigation, WebView::IsPrivate::No);
+-                else
+-                    m_view->open_url_in_new_window(url, WebView::IsPrivate::No);
+-            });
++            add_item("Open Link in New Window", true, [this, url] { m_view->open_url_in_new_window(url, WebView::IsPrivate::No); });
+         }
+     };
+ 
+-    auto add_link_actions = [&](Web::HTML::PreparedNavigationDescriptor const& navigation) {
+-        auto url = navigation.url;
++    auto add_link_actions = [&] {
++        auto const& url = *request.link_url;
+         ByteString copy_label = [&] {
+             switch (WebView::url_type(url)) {
+             case WebView::URLType::Email:
+@@ -566,11 +552,13 @@ void Tab::handle_context_menu_request(WebView::ContextMenuRequest const& request
+                 return ByteString { "Copy Link" };
+             }
+         }();
+-        add_open_url_actions(url, navigation);
++        add_item("Open Link in New Tab", true, do_navigation_action(WebView::ContextMenuNavigationTarget::Link, WebView::ContextMenuNavigationAction::OpenInNewTab));
++        if (m_view->is_private() == WebView::IsPrivate::No)
++            add_item("Open Link in New Window", true, do_navigation_action(WebView::ContextMenuNavigationTarget::Link, WebView::ContextMenuNavigationAction::OpenInNewWindow));
+         add_separator();
+         add_item(copy_label, true, [url] { copy_text_to_system_clipboard(WebView::url_text_to_copy(url)); });
+-        add_item("Download Linked File", true, [this, url] { m_view->download_url(url, WebView::ViewImplementation::PromptForPath::No); });
+-        add_item("Save Link As…", true, [this, url] { m_view->download_url(url, WebView::ViewImplementation::PromptForPath::Yes); });
++        add_item("Download Linked File", true, do_navigation_action(WebView::ContextMenuNavigationTarget::Link, WebView::ContextMenuNavigationAction::Download));
++        add_item("Save Link As…", true, do_navigation_action(WebView::ContextMenuNavigationTarget::Link, WebView::ContextMenuNavigationAction::SaveAs));
+     };
+ 
+     auto add_text_edit_actions = [&](bool is_editable, bool has_selected_text) {
+@@ -623,30 +611,29 @@ void Tab::handle_context_menu_request(WebView::ContextMenuRequest const& request
+     };
+ 
+     auto build_selected_text_link_menu = [&](URL::URL const& url) {
+-        add_open_url_actions(url, {});
++        add_open_url_actions(url);
+         add_separator();
+         add_text_edit_actions(request.is_editable, true);
+         add_inspect_element();
+     };
+ 
+     auto build_link_menu = [&] {
+-        add_link_actions(*request.link_navigation);
++        add_link_actions();
+         add_inspect_element();
+     };
+ 
+     auto build_image_menu = [&] {
+-        auto navigation = *request.navigation;
+-        auto url = navigation.url;
+-        if (request.link_navigation.has_value()) {
+-            add_link_actions(*request.link_navigation);
++        auto url = *request.resource_url;
++        if (request.link_url.has_value()) {
++            add_link_actions();
+             add_separator();
+         }
+-        add_item("Open Image in New Tab", true, [this, navigation] { m_view->open_navigation_in_new_tab(navigation, Web::HTML::ActivateTab::No); });
+-        add_item("Open Image", true, [this, navigation] { m_view->load(navigation); });
++        add_item("Open Image in New Tab", true, do_navigation_action(WebView::ContextMenuNavigationTarget::Resource, WebView::ContextMenuNavigationAction::OpenInNewTab));
++        add_item("Open Image", true, do_navigation_action(WebView::ContextMenuNavigationTarget::Resource, WebView::ContextMenuNavigationAction::Open));
+         add_separator();
+         add_item("Copy Image", request.image_can_be_copied, [this] { m_view->copy_context_menu_image(); });
+         add_item("Copy Image Address", true, [url] { copy_text_to_system_clipboard(WebView::url_text_to_copy(url)); });
+-        add_item("Save Image As…", true, [this, url, mime = request.image_mime_type] { m_view->download_url(url, WebView::ViewImplementation::PromptForPath::Yes, mime); });
++        add_item("Save Image As…", true, do_navigation_action(WebView::ContextMenuNavigationTarget::Resource, WebView::ContextMenuNavigationAction::SaveAs));
+         add_inspect_element();
+     };
+ 
+@@ -671,10 +658,10 @@ void Tab::handle_context_menu_request(WebView::ContextMenuRequest const& request
+         if (media.media_url.has_value()) {
+             add_separator();
+             auto url = *media.media_url;
+-            if (request.navigation.has_value()) {
+-                auto navigation = *request.navigation;
+-                add_item(media.is_video ? ByteString { "Open Video in New Tab" } : ByteString { "Open Audio in New Tab" }, true, [this, navigation] { m_view->open_navigation_in_new_tab(navigation, Web::HTML::ActivateTab::No); });
+-                add_item(media.is_video ? ByteString { "Open Video" } : ByteString { "Open Audio" }, true, [this, navigation] { m_view->load(navigation); });
++            // The page controls the media URL, so it's opened only as a navigation from the page.
++            if (request.resource_url.has_value()) {
++                add_item(media.is_video ? ByteString { "Open Video in New Tab" } : ByteString { "Open Audio in New Tab" }, true, do_navigation_action(WebView::ContextMenuNavigationTarget::Resource, WebView::ContextMenuNavigationAction::OpenInNewTab));
++                add_item(media.is_video ? ByteString { "Open Video" } : ByteString { "Open Audio" }, true, do_navigation_action(WebView::ContextMenuNavigationTarget::Resource, WebView::ContextMenuNavigationAction::Open));
+             }
+             add_item(media.is_video ? ByteString { "Copy Video Address" } : ByteString { "Copy Audio Address" }, true, [url] { copy_text_to_system_clipboard(WebView::url_text_to_copy(url)); });
+         }
+@@ -692,13 +679,13 @@ void Tab::handle_context_menu_request(WebView::ContextMenuRequest const& request
+         build_page_menu();
+         break;
+     case ContextMenuKind::Link:
+-        if (request.link_navigation.has_value())
++        if (request.link_url.has_value())
+             build_link_menu();
+         else
+             build_page_menu();
+         break;
+     case ContextMenuKind::Image:
+-        if (request.navigation.has_value())
++        if (request.resource_url.has_value())
+             build_image_menu();
+         else
+             build_page_menu();
+@@ -1009,7 +996,15 @@ void Tab::view_source()
+ void Tab::js_console_input(String const& source)
+ {
+     VERIFY(Application::is_core_thread());
+-    m_view->js_console_input(source);
++    // 2026.53.1: the result arrives through a completion callback rather than a view hook.
++    m_view->js_console_input(source, [this](ErrorOr<WebView::DebuggerValue> result) {
++        BMessage message(kMsgConsoleResult);
++        if (result.is_error())
++            message.AddString("text", ByteString::formatted("{}", result.error()).characters());
++        else
++            message.AddString("text", debugger_value_to_display_string(result.release_value()).characters());
++        send(message);
++    });
+ }
+ 
+ void Tab::request_close()
+@@ -1161,7 +1156,7 @@ void Tab::file_picker_closed(u64 picker_id, Vector<ByteString> paths)
+         if (auto file = WebView::create_selected_file(path); !file.is_error())
+             selected_files.append(file.release_value());
+     }
+-    m_view->file_picker_closed(picker_id, move(selected_files));
++    m_view->file_picker_closed(move(selected_files));
+ }
+ 
+ // The tab is closing with a picker still open: resolve the view so WebContent is not left blocked, then tell
+@@ -1172,7 +1167,7 @@ void Tab::resolve_pending_file_picker()
+         return;
+     auto picker_id = m_file_picker_id;
+     m_file_picker_pending = false;
+-    m_view->file_picker_closed(picker_id, {});
++    m_view->file_picker_closed({});
+     BMessage dismiss(kMsgDismissFilePicker);
+     dismiss.AddUInt64("picker", picker_id);
+     send(dismiss);
+@@ -1230,9 +1225,7 @@ void Tab::request_select_dropdown(Gfx::IntPoint content_position, i32 minimum_wi
+ 
+ void Tab::select_dropdown_closed(Optional<u32> selected_id)
+ {
+-    // select_dropdown_closed now takes the engine's request id first; it was stashed when on_request_select_dropdown
+-    // fired. The window still replies with the chosen option id alone, so the id is threaded in from here.
+-    m_view->select_dropdown_closed(m_select_dropdown_request_id, selected_id);
++    m_view->select_dropdown_closed(selected_id);
+ }
+ 
+ // Omnibox autocomplete (issue #7). WebView::Autocomplete fuses local history/bookmark matches with the configured
+diff --git a/UI/Haiku/Tab.h b/UI/Haiku/Tab.h
+index f20316949..07c1fe098 100644
+--- a/UI/Haiku/Tab.h
++++ b/UI/Haiku/Tab.h
+@@ -185,7 +185,6 @@ private:
+     // Action closures for the context menu currently shown, indexed by the "index" the window posts back.
+     Vector<Function<void()>> m_context_menu_actions;
+     // The engine's request id for the open native <select> dropdown, threaded back into select_dropdown_closed().
+-    u64 m_select_dropdown_request_id { 0 };
+     // Whether the page is currently playing audio, tracked from on_tab_indicator_change(PlayingAudio, visible), which
+     // replaced the removed on_audio_play_state_changed callback.
+     bool m_audio_playing { false };
+diff --git a/UI/Haiku/WebViewBridge.cpp b/UI/Haiku/WebViewBridge.cpp
+index 7e8602be2..3249feb03 100644
+--- a/UI/Haiku/WebViewBridge.cpp
++++ b/UI/Haiku/WebViewBridge.cpp
+@@ -384,6 +384,8 @@ static BCursorID cursor_id_for(Gfx::StandardCursor cursor)
+         return B_CURSOR_ID_CROSS_HAIR;
+     case Gfx::StandardCursor::IBeam:
+         return B_CURSOR_ID_I_BEAM;
++    case Gfx::StandardCursor::VerticalIBeam:
++        return B_CURSOR_ID_I_BEAM_HORIZONTAL;
+     case Gfx::StandardCursor::ResizeHorizontal:
+     case Gfx::StandardCursor::ResizeColumn:
+         return B_CURSOR_ID_RESIZE_EAST_WEST;
+@@ -437,8 +439,20 @@ void WebViewBridge::update_cursor(Gfx::Cursor const& cursor)
+                 return new BCursor(B_CURSOR_ID_SYSTEM_DEFAULT);
+             // B_RGBA32 cursors take straight alpha; Qt also reads these pixels as straight ARGB32 (cpp:1553).
+             auto straight = MUST(source->clone());
+-            if (straight->alpha_type() == Gfx::AlphaType::Premultiplied)
+-                straight->set_alpha_type_destructive(Gfx::AlphaType::Unpremultiplied);
++            if (straight->alpha_type() == Gfx::AlphaType::Premultiplied) {
++                // Gfx::Bitmap lost set_alpha_type_destructive at 2026.53.1; unpremultiply in place.
++                for (int y = 0; y < straight->height(); ++y) {
++                    auto* row = straight->scanline_u8(y);
++                    for (int x = 0; x < straight->width(); ++x) {
++                        u8* px = row + x * 4;
++                        if (u8 a = px[3]; a != 0 && a != 255) {
++                            px[0] = static_cast<u8>(px[0] * 255 / a);
++                            px[1] = static_cast<u8>(px[1] * 255 / a);
++                            px[2] = static_cast<u8>(px[2] * 255 / a);
++                        }
++                    }
++                }
++            }
+             BBitmap bitmap(BRect(0, 0, straight->width() - 1, straight->height() - 1), 0, B_RGBA32);
+             for (int y = 0; y < straight->height(); ++y)
+                 __builtin_memcpy(static_cast<u8*>(bitmap.Bits()) + y * bitmap.BytesPerRow(), straight->scanline_u8(y), straight->width() * 4);

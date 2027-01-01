@@ -368,6 +368,31 @@ Ladybird ones.
     via the shim), the `LibJS` `FLAP_ARCH` fallback (gone upstream), and the
     Cranelift `LibWasm/CMakeLists.txt` + `BytecodeInterpreter.cpp` hunks
     (Cranelift removed, `bc27e72565`).
+- **`ladybird-haiku-ui-2026.53.1.patch`** — ports `UI/Haiku` to the LibWebView
+  APIs that moved under the `2026.53.1` pin (#98); applied last, on top of the
+  other `ladybird-haiku-ui-*` patches. Five files, 91(+)/74(−):
+  - `NavigationFromPage`: `open_navigation_in_new_tab/window` and the initial
+    navigation now carry `WebView::WebContentPage::NavigationFromPage` (the
+    prepared descriptor plus source/blob handle), not a bare
+    `Web::HTML::PreparedNavigationDescriptor`.
+  - Context menus moved to an id-based protocol: the request carries `id`,
+    `link_url`/`resource_url` and no navigation descriptors; the chrome answers
+    with `do_context_menu_navigation_action(id, target, action)` (mirrors
+    `UI/Qt/ContextMenus.cpp`). `download_url`/`PromptForPath` are no longer
+    reachable from the chrome.
+  - `FileDownloader::has_unresumable_downloads()` is gone; the quit gate
+    reconstructs it (detached downloads, or active and
+    `!can_resume_after_quit()`) the way Qt's `RemoteDownloads` does.
+  - `on_request_alert/confirm/prompt` gained a leading `URL::Origin`;
+    `on_request_file_picker`/`on_request_select_dropdown` lost their
+    engine-minted request ids (the window protocol mints its own);
+    `on_cancel_permission_prompts` became no-arg withdraw-all; console REPL
+    results arrive through `js_console_input`'s completion callback instead of
+    the removed `on_received_js_console_result` hook.
+  - `WebViewBridge`: map the new `Gfx::StandardCursor::VerticalIBeam`
+    (→ `B_CURSOR_ID_I_BEAM_HORIZONTAL`) and unpremultiply image-cursor pixels
+    in place (`Gfx::Bitmap::set_alpha_type_destructive` was removed; BCursor
+    needs straight alpha where Qt hands QImage a premultiplied format).
 - **`skia-haiku.patch`** — 2 source edits (plus `skia/args.gn`): add `__HAIKU__`
   to `SkFeatures.h`'s Unix detection, and a `__HAIKU__` branch in
   `SkMemory_malloc.cpp` (`malloc_usable_size` is `_DEFAULT_SOURCE`-guarded on
