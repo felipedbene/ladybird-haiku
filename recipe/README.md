@@ -77,7 +77,7 @@ that fail — see "Monospace fonts" below.
 | Component | Version / ref | Notes |
 |---|---|---|
 | Builder | `c7g.8xlarge`, DeBeOS/Haiku arm64 (`hrev59996`) | native build, no cross |
-| Ladybird | release tag `2026.52.1` (`20fa4e74eb`, 2026-12-27) | pin bump from `2026.51.1` (`e73588885f`); a tested release point |
+| Ladybird | release tag `2026.53.1` (`bfaa25584bf4`, 2026-12-31) | pin bump from `2026.52.1` (`20fa4e74eb`); a tested release point |
 | Skia | `chrome/m148` (`13ffba253f`), DeBeOS port rev #4 | CPU raster, Ganesh no-GPU; source ref unchanged, port revision bumped |
 | libpng | `1.6.53` + APNG patch + arch patch | the 2026.51.1 manifest drops `libpng[apng]`; retained until configure on the new tag is confirmed not to require `PNG_APNG_SUPPORTED` (issue #43) |
 | ICU | **78.3 from source**, into `lbdeps/icu78` | unchanged by the catch-up; LibUnicode uses ICU 78 C++ internals, so relaxing the pin to the system icu74 does not compile |
